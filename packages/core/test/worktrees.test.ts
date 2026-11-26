@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest';
+import { branchNameProblem, parseIsolationProbe, worktreeFolder } from '../src';
+import { harness } from './harness';
+
+async function project() {
+  const h = harness();
+  h.git.addRepo('/Users/dev/shop', ['main', 'existing']);
+  const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
+  await h.tasks.idle();
+  if (!added.ok) throw new Error(added.error.message);
+  return { ...h, projectId: added.value.id };
+}
+
+async function withWorktree(branch = 'feature/login') {
+  const h = await project();
+  const created = await h.uc.createWorktree(h.projectId, branch);
+  if (!created.ok) throw new Error(created.error.message);
+  await h.tasks.idle();
+  return { ...h, worktreeId: created.value.id };
+}
+
+describe('createWorktree', () => {
+  it('adds a git worktree next to the project and a sandbox that also mounts the repo .git', async () => {
+    const { uc, git, provider, projectId, worktreeId } = await withWorktree();
+    expect(git.calls).toEqual(['add /Users/dev/shop.worktrees/feature-login feature/login (new)']);
+    const view = await uc.getProject(projectId);
+    const wt = view.ok ? view.value.worktrees.find((w) => w.id === worktreeId) : undefined;
+    expect(wt).toMatchObject({
+      state: 'ready',
+      branch: 'feature/login',
+      hostPath: '/Users/dev/shop.worktrees/feature-login',
+      gitCommonDir: '/Users/dev/shop/.git',
+      completedSteps: ['git.worktree', 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap'],
+    });
+    expect(wt?.sandbox?.ref.name).toMatch(/^hb-shop-feature-login-[0-9a-z]{4}$/);
+    expect(wt?.sandbox?.isolation?.ok).toBe(true);
+    const machine = [...provider.machines.values()].find((m) => m.ref.name === wt?.sandbox?.ref.name);
+    expect(machine?.mounts).toEqual([
+      { hostPath: '/Users/dev/shop.worktrees/feature-login', guestPath: '/workspace' },
+      { hostPath: '/Users/dev/shop/.git', guestPath: '/Users/dev/shop/.git' },
+    ]);
+  });
+
+  it('checks out an existing branch without creating it', async () => {
+    const { git } = await withWorktree('existing');
+    expect(git.calls[0]).toBe('add /Users/dev/shop.worktrees/existing existing');
+  });
+
+  it.each([['../evil'], ['-rf'], ['a b'], ['x.lock'], ['']])('rejects branch name %j', async (branch) => {
+    const { uc, projectId } = await project();
+    const r = await uc.createWorktree(projectId, branch);
+    expect(!r.ok && r.error.code).toBe('InvalidArguments');
+  });
+
+  it('needs a git repository and refuses duplicates', async () => {
+    const h = harness();
+    const added = await h.uc.addProject({ name: 'blog', hostPath: '/Users/dev/blog' });
+    await h.tasks.idle();
+    const r = await h.uc.createWorktree(added.ok ? added.value.id : '', 'x');
+    expect(!r.ok && r.error.code).toBe('NotAGitRepository');
+
+    const { uc, projectId } = await withWorktree('dup');
+    const again = await uc.createWorktree(projectId, 'dup');
+    expect(!again.ok && again.error.message).toMatch(/already exists/);
+  });
+
+  it('a failed git step leaves the worktree failed and retry continues', async () => {
+    const { uc, git, tasks, projectId } = await project();
+    git.failOnce.add = 'fatal: invalid reference';
+    const created = await uc.createWorktree(projectId, 'feat');
+    await tasks.idle();
+    const id = created.ok ? created.value.id : '';
+    let view = await uc.getProject(projectId);
+    expect(view.ok && view.value.worktrees.find((w) => w.id === id)?.lastError).toMatch(/git.worktree failed: fatal/);
+    await uc.retryWorktree(id);
+    await tasks.idle();
+    view = await uc.getProject(projectId);
+    expect(view.ok && view.value.worktrees.find((w) => w.id === id)?.state).toBe('ready');
+  });
+});
+
+describe('deleteWorktree', () => {
+  it('previews what would be lost and suggests deleting merged branches', async () => {
+    const { uc, git, worktreeId } = await withWorktree();
+    git.inspection = { uncommitted: ['M a.ts'], untracked: ['b.ts'], unpushed: 2, merged: false, upstream: { remote: 'origin', branch: 'feature/login' } };
+    const p = await uc.previewWorktreeDeletion(worktreeId);
+    expect(p.ok && p.value).toMatchObject({ branch: 'feature/login', suggest: { deleteBranch: false, deleteRemoteBranch: false } });
+  });
+
+  it('removes sandbox, worktree and branches in one go when nothing is lost', async () => {
+    const { uc, git, provider, projectId, worktreeId, events } = await withWorktree();
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: { remote: 'origin', branch: 'feature/login' } };
+    const r = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: true, discardChanges: false });
+    expect(r.ok).toBe(true);
+    expect(git.calls.slice(1)).toEqual([
+      'remove /Users/dev/shop.worktrees/feature-login',
+      'prune /Users/dev/shop',
+      'branch -d feature/login',
+      'push origin --delete feature/login',
+    ]);
+    expect([...provider.machines.values()].map((m) => m.ref.name)).toEqual(['hb-shop']);
+    const view = await uc.getProject(projectId);
+    expect(view.ok && view.value.worktrees.map((w) => w.branch)).toEqual([null]);
+    expect(events.at(-1)?.type).toBe('WorktreeRemoved');
+  });
+
+  it('refuses to lose work unless confirmed, then forces', async () => {
+    const { uc, git, worktreeId } = await withWorktree();
+    git.inspection = { uncommitted: ['M a.ts'], untracked: [], unpushed: 1, merged: false, upstream: null };
+    const refused = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(!refused.ok && refused.error.message).toMatch(/1 uncommitted change\(s\), 1 commit\(s\) that exist only on this branch/);
+    const forced = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: true });
+    expect(forced.ok).toBe(true);
+    expect(git.calls).toContain('remove /Users/dev/shop.worktrees/feature-login --force');
+    expect(git.calls).toContain('branch -D feature/login');
+  });
+
+  it('is blocked while a command from the worktree waits for approval', async () => {
+    const { uc, worktreeId, deps } = await withWorktree();
+    await deps.runs.save({
+      id: 'run_x', projectId: 'p', worktreeId, branch: 'feature/login', commandId: 'c', paletteId: 'p', paletteVersion: '1',
+      args: {}, argv: [], cwd: '/', decision: 'pending', status: 'awaiting-approval', exitCode: null, stdout: '', stderr: '',
+      truncated: false, error: null, startedAt: 'x', finishedAt: null, durationMs: null,
+    });
+    const r = await uc.deleteWorktree(worktreeId, { deleteBranch: false, deleteRemoteBranch: false, discardChanges: true });
+    expect(!r.ok && r.error.code).toBe('WorktreeInUse');
+  });
+
+  it('a failed step leaves the worktree failed; deleting again finishes the job', async () => {
+    const { uc, git, projectId, worktreeId } = await withWorktree();
+    git.failOnce.deleteBranch = 'error: branch not fully merged';
+    const first = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(!first.ok && first.error.message).toMatch(/git.branch-delete failed/);
+    let view = await uc.getProject(projectId);
+    expect(view.ok && view.value.worktrees.find((w) => w.id === worktreeId)?.state).toBe('failed');
+    const second = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(second.ok).toBe(true);
+    view = await uc.getProject(projectId);
+    expect(view.ok && view.value.worktrees).toHaveLength(1);
+  });
+
+  it('never deletes the main folder this way, and project removal waits for branch worktrees', async () => {
+    const { uc, projectId } = await withWorktree();
+    const view = await uc.getProject(projectId);
+    const main = view.ok ? view.value.worktrees.find((w) => w.isDefault) : undefined;
+    const r = await uc.deleteWorktree(main?.id ?? '', { deleteBranch: false, deleteRemoteBranch: false, discardChanges: false });
+    expect(!r.ok && r.error.code).toBe('WorktreeInUse');
+    const removed = await uc.removeProject(projectId);
+    expect(!removed.ok && removed.error.message).toMatch(/Delete the branch worktrees first/);
+  });
+});
+
+describe('editor support', () => {
+  it('finds the worktree for a folder (deepest match) with the Claude command', async () => {
+    const { uc, folders, worktreeId } = await withWorktree();
+    folders.folders['/Users/dev/shop.worktrees/feature-login/src'] = true;
+    const r = await uc.findWorktreeByPath('/Users/dev/shop.worktrees/feature-login/src');
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.value.worktree.id).toBe(worktreeId);
+    expect(r.value.guestCwd).toBe('/workspace/src');
+    expect(r.value.sandboxStatus).toBe('running');
+    expect(r.value.claudeArgv).toEqual(['attach', r.value.worktree.sandbox?.ref.name, '/workspace/src', 'dev', 'claude']);
+  });
+
+  it('starts a stopped sandbox and proves isolation again', async () => {
+    const { uc, provider, worktreeId } = await withWorktree();
+    const machine = [...provider.machines.values()].find((m) => m.ref.name.includes('feature'));
+    if (machine) machine.running = false;
+    const r = await uc.startSandbox(worktreeId);
+    expect(r.ok && r.value.sandbox?.isolation?.ok).toBe(true);
+    expect(machine?.running).toBe(true);
+  });
+
+  it('reconcile reports orphans without changing anything', async () => {
+    const { uc, provider, git } = await withWorktree();
+    await provider.create({ name: 'hb-forgotten', image: 'ubuntu', mounts: [], isolateNetwork: true });
+    git.repos.get('/Users/dev/shop')?.worktrees.set('/Users/dev/shop.worktrees/manual', 'manual');
+    const findings = await uc.reconcile();
+    expect(findings.map((f) => f.kind).sort()).toEqual(['sandbox-orphan', 'worktree-orphan']);
+    expect(provider.machines.size).toBe(3);
+  });
+});
+
+describe('helpers', () => {
+  it('worktreeFolder', () => {
+    expect(worktreeFolder('/Users/dev/shop', 'feature/login')).toBe('/Users/dev/shop.worktrees/feature-login');
+  });
+  it('branchNameProblem accepts normal names', () => {
+    expect(branchNameProblem('feature/JIRA-123_login.v2')).toBeNull();
+  });
+  it('probe allows the extra .git mount, even under /Users', () => {
+    const out = ['probe=v1', 'mount=/workspace', 'mount=/Users/dev/shop/.git', 'users=present', 'mntmac=empty', 'maccmd=absent', 'sshagent=absent', 'workspace=dir', 'end=v1'].join('\n');
+    expect(parseIsolationProbe(out, '/workspace', 'now', ['/Users/dev/shop/.git']).ok).toBe(true);
+    expect(parseIsolationProbe(out, '/workspace', 'now').ok).toBe(false);
+  });
+});

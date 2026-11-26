@@ -1,4 +1,5 @@
 import { errors, type DomainError } from '../domain/errors';
+import { compareVersions } from '../domain/marketplace';
 import { diffPalettes, type Palette, type PaletteDiff, parsePalette } from '../domain/palette';
 import { err, ok, type Result } from '../domain/result';
 import type { StoredPalette } from '../ports/repositories';
@@ -15,15 +16,6 @@ export interface PalettePreview {
   alreadyImported: boolean;
 }
 
-const compareVersions = (a: string, b: string) => {
-  const pa = a.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  const pb = b.split(/[.-]/).map((x) => Number.parseInt(x, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (d) return d;
-  }
-  return 0;
-};
 
 /** Things a reviewer should look at twice before enabling a palette. */
 export function paletteWarnings(palette: Palette): string[] {

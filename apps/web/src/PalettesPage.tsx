@@ -20,6 +20,7 @@ export function PalettesPage() {
           changes.
         </p>
       </section>
+      <SourcesPanel />
       <ImportPanel />
       <section className="panel">
         <h2>Library</h2>
@@ -185,6 +186,117 @@ function Preview({ preview: pv, pending, onImport }: { preview: PalettePreview; 
           Import {p.id}@{p.version}
         </button>
       )}
+    </div>
+  );
+}
+
+function SourcesPanel() {
+  const qc = useQueryClient();
+  const sources = useQuery({ queryKey: ['sources'], queryFn: api.sources });
+  const [form, setForm] = useState({ name: '', kind: 'git' as 'git' | 'folder', location: '' });
+  const add = useMutation({
+    mutationFn: () => api.addSource(form),
+    onSuccess: () => setForm({ name: '', kind: 'git', location: '' }),
+    onSettled: () => qc.invalidateQueries(),
+  });
+  return (
+    <section className="panel">
+      <h2>Marketplaces</h2>
+      <p className="muted">
+        A marketplace is a git repository or folder with palettes and an <code>index.json</code>. Updates are offered on
+        each project, never applied automatically.
+      </p>
+      {sources.data?.map((s) => (
+        <SourceRow key={s.id} source={s} />
+      ))}
+      <form
+        className="row wrap-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          add.mutate();
+        }}
+      >
+        <input id="source-name" aria-label="Marketplace name" placeholder="Team palettes" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+        <select id="source-kind" aria-label="Marketplace kind" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value as 'git' | 'folder' })}>
+          <option value="git">Git repository</option>
+          <option value="folder">Folder</option>
+        </select>
+        <input
+          id="source-location"
+          aria-label="Location"
+          className="grow"
+          placeholder={form.kind === 'git' ? 'git@github.com:team/hostbridge-palettes.git' : '/Users/you/palettes'}
+          value={form.location}
+          onChange={(e) => setForm({ ...form, location: e.target.value })}
+          spellCheck={false}
+          required
+        />
+        <button type="submit" className="secondary" disabled={add.isPending}>
+          {add.isPending ? 'Adding…' : 'Add marketplace'}
+        </button>
+      </form>
+      <ErrorText error={add.error} />
+    </section>
+  );
+}
+
+function SourceRow({ source: s }: { source: import('@hostbridge/core').MarketplaceSource }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const entries = useQuery({ queryKey: ['source-entries', s.id], queryFn: () => api.sourceEntries(s.id), enabled: open });
+  const refresh = useMutation({ mutationFn: () => api.refreshSource(s.id), onSettled: () => qc.invalidateQueries() });
+  const remove = useMutation({ mutationFn: () => api.removeSource(s.id), onSettled: () => qc.invalidateQueries() });
+  const [selected, setSelected] = useState<{ id: string; version: string } | null>(null);
+  const preview = useQuery({
+    queryKey: ['source-preview', s.id, selected?.id, selected?.version],
+    queryFn: () => api.previewFromSource(s.id, selected as { id: string; version: string }),
+    enabled: selected !== null,
+  });
+  const doImport = useMutation({
+    mutationFn: () => api.importFromSource(s.id, selected as { id: string; version: string }),
+    onSuccess: () => setSelected(null),
+    onSettled: () => qc.invalidateQueries(),
+  });
+  return (
+    <div className="source">
+      <div className="section-head">
+        <span>
+          <strong>{s.name}</strong> <code className="muted path small">{s.location}</code>
+          <div className="muted small">{s.lastRefreshedAt ? `updated ${time(s.lastRefreshedAt)}` : 'never updated'}</div>
+        </span>
+        <span className="row">
+          <button type="button" className="secondary small" onClick={() => setOpen(!open)}>
+            {open ? 'Hide' : 'Browse'}
+          </button>
+          <button type="button" className="secondary small" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+            {refresh.isPending ? 'Updating…' : 'Update'}
+          </button>
+          <ConfirmButton label="Remove" confirm="Remove this marketplace?" onConfirm={() => remove.mutate()} />
+        </span>
+      </div>
+      {s.lastError && <p className="error">{s.lastError}</p>}
+      {open && (
+        <ul className="library">
+          {entries.data?.map((e) => (
+            <li key={`${e.id}@${e.version}`}>
+              <div>
+                <strong>{e.name}</strong> <code className="muted">{e.id}@{e.version}</code>{' '}
+                {e.inLibrary && <Chip tone="muted">in library</Chip>}
+                {e.newer && <Chip tone="warn">newer</Chip>}
+                {e.description && <p className="small">{e.description}</p>}
+              </div>
+              {!e.inLibrary && (
+                <button type="button" className="secondary small" onClick={() => setSelected({ id: e.id, version: e.version })}>
+                  Review
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <ErrorText error={entries.error ?? refresh.error ?? remove.error ?? preview.error} />
+      {selected && preview.data && <Preview preview={preview.data} pending={doImport.isPending} onImport={() => doImport.mutate()} />}
+      <ErrorText error={doImport.error} />
     </div>
   );
 }

@@ -1,6 +1,9 @@
 import { addProject } from './add-project';
 import { agentChannelUseCases } from './agent-channel';
+import { claudeLoginUseCases } from './claude-login';
 import { commandUseCases } from './commands';
+import { marketplaceUseCases } from './marketplace';
+import { worktreeUseCases } from './worktrees';
 import { paletteUseCases } from './palettes';
 import { projectConfigUseCases } from './project-config';
 import type { CoreDeps } from './deps';
@@ -26,6 +29,9 @@ export function createUseCases(deps: CoreDeps) {
     ...agentChannelUseCases(deps),
     ...paletteUseCases(deps),
     ...projectConfigUseCases(deps),
+    ...worktreeUseCases(deps),
+    ...marketplaceUseCases(deps),
+    ...claudeLoginUseCases(deps),
   };
 }
 

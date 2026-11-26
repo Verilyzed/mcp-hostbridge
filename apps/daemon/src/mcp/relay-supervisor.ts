@@ -1,7 +1,11 @@
-import type { DomainEvent, EventBus, LineProcess, UseCases } from '@hostbridge/core';
+import type { AgentContext, DomainEvent, EventBus, LineProcess, UseCases } from '@hostbridge/core';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import type { FastifyBaseLogger } from 'fastify';
-import { RelayMux } from './relay-mux';
+import { RelayMux, type RelayConnectionTransport } from './relay-mux';
+
+/** Asked by `hostbridge-claude` in the sandbox; answered only on that sandbox's channel. */
+export const CLAUDE_CREDENTIAL_METHOD = 'hostbridge/claudeCredential';
 import { createMcpServer } from './server';
 
 export interface ChannelStatus {
@@ -102,13 +106,7 @@ export class RelaySupervisor {
     c.relay = relay;
     c.mux = new RelayMux(
       relay,
-      (transport) => {
-        const server = createMcpServer(this.uc, ctx);
-        c.servers.add(server);
-        transport.onclose = () => c.servers.delete(server);
-        server.connect(transport).catch((e) => this.log.error({ err: e, ...ctx }, 'MCP session failed'));
-        this.log.info({ ...ctx, conn: transport.conn }, 'MCP session opened');
-      },
+      (transport) => this.#route(c, transport, ctx),
       ({ pid }) => {
         c.attempts = 0;
         c.status = { ...c.status, state: 'connected', lastError: null, since: new Date().toISOString(), relayPid: pid };
@@ -123,6 +121,50 @@ export class RelaySupervisor {
       c.servers.clear();
       if (c.wanted) this.#scheduleRetry(c, `relay exited (${code ?? 'signal'})${stderr ? `: ${stderr.trim().split('\n').at(-1)}` : ''}`);
     });
+  }
+
+  /**
+   * A connection is either one MCP session or one `hostbridge/claudeCredential`
+   * request from `hostbridge-claude`; the first message decides.
+   */
+  #route(c: Channel, transport: RelayConnectionTransport, ctx: AgentContext): void {
+    const queued: JSONRPCMessage[] = [];
+    let decided = false;
+    transport.onmessage = (message) => {
+      if (decided) {
+        queued.push(message);
+        return;
+      }
+      decided = true;
+      if ('method' in message && message.method === CLAUDE_CREDENTIAL_METHOD && 'id' in message) {
+        void this.#answerCredential(transport, message.id, ctx);
+        return;
+      }
+      queued.push(message);
+      const server = createMcpServer(this.uc, ctx);
+      c.servers.add(server);
+      transport.onclose = () => c.servers.delete(server);
+      server
+        .connect(transport)
+        .then(() => {
+          for (const m of queued.splice(0)) transport.onmessage?.(m);
+        })
+        .catch((e) => this.log.error({ err: e, ...ctx }, 'MCP session failed'));
+      this.log.info({ ...ctx, conn: transport.conn }, 'MCP session opened');
+    };
+  }
+
+  async #answerCredential(transport: RelayConnectionTransport, id: string | number, ctx: AgentContext): Promise<void> {
+    try {
+      const credential = await this.uc.claudeCredentialFor(ctx);
+      await transport.send({ jsonrpc: '2.0', id, result: { credential } });
+      if (credential) this.log.info({ ...ctx, kind: credential.kind }, 'Claude login handed to sandbox');
+    } catch (e) {
+      this.log.error({ err: e, ...ctx }, 'Claude login lookup failed');
+      await transport.send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'The Claude login could not be read on the host' } });
+    } finally {
+      await transport.close();
+    }
   }
 
   #scheduleRetry(c: Channel, error: string): void {

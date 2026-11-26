@@ -50,12 +50,135 @@ export function ProjectPage({ id }: { id: string }) {
       <ErrorText error={remove.error} />
 
       {p.configDrift !== 'none' && <ConfigReview project={p} />}
-      {p.worktrees.map((w) => (
-        <SandboxPanel key={w.id} project={p} worktree={w} />
-      ))}
+      <WorktreesSection project={p} />
       <CommandsPanel project={p} />
       <PalettesPanel project={p} />
       <AuditLog projectId={p.id} />
+    </div>
+  );
+}
+
+function WorktreesSection({ project: p }: { project: ProjectView }) {
+  const qc = useQueryClient();
+  const [branch, setBranch] = useState('');
+  const create = useMutation({
+    mutationFn: () => api.createWorktree(p.id, branch.trim()),
+    onSuccess: () => setBranch(''),
+    onSettled: () => qc.invalidateQueries(),
+  });
+  return (
+    <section className="stack">
+      <div className="section-head">
+        <h2>Worktrees</h2>
+        <form
+          className="row wrap-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (branch.trim()) create.mutate();
+          }}
+        >
+          <input
+            id="new-branch"
+            aria-label="Branch name for a new worktree"
+            placeholder="feature/JIRA-123-login"
+            value={branch}
+            onChange={(e) => setBranch(e.target.value)}
+            spellCheck={false}
+          />
+          <button type="submit" className="primary" disabled={!branch.trim() || create.isPending}>
+            New worktree + sandbox
+          </button>
+        </form>
+      </div>
+      <ErrorText error={create.error} />
+      {p.worktrees.map((w) => (
+        <SandboxPanel key={w.id} project={p} worktree={w} />
+      ))}
+    </section>
+  );
+}
+
+function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const preview = useQuery({ queryKey: ['delete-preview', w.id], queryFn: () => api.deletePreview(w.id), enabled: open });
+  const [choice, setChoice] = useState<{ deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean } | null>(null);
+  const opts = choice ?? {
+    deleteBranch: preview.data?.suggest.deleteBranch ?? false,
+    deleteRemoteBranch: preview.data?.suggest.deleteRemoteBranch ?? false,
+    discardChanges: false,
+  };
+  const del = useMutation({ mutationFn: () => api.deleteWorktree(w.id, opts), onSettled: () => qc.invalidateQueries() });
+  if (!open) {
+    return (
+      <button type="button" className="danger" disabled={w.state === 'creating' || w.state === 'deleting'} onClick={() => setOpen(true)}>
+        Delete worktree…
+      </button>
+    );
+  }
+  const i = preview.data?.inspection;
+  const losesWork = !!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || (opts.deleteBranch && i.unpushed > 0));
+  return (
+    <div className="preview">
+      <h3>Delete {w.branch}?</h3>
+      {preview.isLoading && <p className="muted">Checking the worktree…</p>}
+      {preview.data && i && (
+        <>
+          <ul className="checks">
+            <li className={i.uncommitted.length ? 'bad' : 'ok'}>
+              <span aria-hidden="true">{i.uncommitted.length ? '✗' : '✓'}</span>{' '}
+              {i.uncommitted.length ? `${i.uncommitted.length} uncommitted change(s)` : 'No uncommitted changes'}
+            </li>
+            <li className={i.untracked.length ? 'bad' : 'ok'}>
+              <span aria-hidden="true">{i.untracked.length ? '✗' : '✓'}</span>{' '}
+              {i.untracked.length ? `${i.untracked.length} untracked file(s)` : 'No untracked files'}
+            </li>
+            <li className={i.unpushed ? 'bad' : 'ok'}>
+              <span aria-hidden="true">{i.unpushed ? '✗' : '✓'}</span>{' '}
+              {i.unpushed ? `${i.unpushed} commit(s) only on this branch` : 'Every commit is on another branch or a remote'}
+            </li>
+            <li className={i.merged ? 'ok' : 'bad'}>
+              <span aria-hidden="true">{i.merged ? '✓' : '✗'}</span> {i.merged ? 'Merged into the default branch' : 'Not merged'}
+            </li>
+          </ul>
+          {preview.data.activeRuns > 0 && <p className="error">A host command from this worktree is still running or waiting.</p>}
+          <label className="toggle" htmlFor={`del-branch-${w.id}`}>
+            <input id={`del-branch-${w.id}`} type="checkbox" checked={opts.deleteBranch} onChange={(e) => setChoice({ ...opts, deleteBranch: e.target.checked })} />
+            Delete the local branch {w.branch}
+          </label>
+          <label className="toggle" htmlFor={`del-remote-${w.id}`}>
+            <input
+              id={`del-remote-${w.id}`}
+              type="checkbox"
+              disabled={!i.upstream}
+              checked={opts.deleteRemoteBranch && !!i.upstream}
+              onChange={(e) => setChoice({ ...opts, deleteRemoteBranch: e.target.checked })}
+            />
+            {i.upstream ? `Delete the remote branch ${i.upstream.remote}/${i.upstream.branch}` : 'No remote branch'}
+          </label>
+          {losesWork && (
+            <label className="toggle error" htmlFor={`del-discard-${w.id}`}>
+              <input id={`del-discard-${w.id}`} type="checkbox" checked={opts.discardChanges} onChange={(e) => setChoice({ ...opts, discardChanges: e.target.checked })} />
+              Discard the work listed above
+            </label>
+          )}
+          <p className="muted small">The sandbox is deleted. The audit log keeps this worktree's command runs.</p>
+          <div className="row">
+            <button
+              type="button"
+              className="danger solid"
+              disabled={del.isPending || preview.data.activeRuns > 0 || (losesWork && !opts.discardChanges)}
+              onClick={() => del.mutate()}
+            >
+              {del.isPending ? 'Deleting…' : 'Delete worktree and sandbox'}
+            </button>
+            <button type="button" className="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </>
+      )}
+      <ErrorText error={preview.error ?? del.error} />
     </div>
   );
 }
@@ -65,16 +188,25 @@ function SandboxPanel({ worktree: w }: { project: ProjectView; worktree: Worktre
   const refresh = () => qc.invalidateQueries();
   const retry = useMutation({ mutationFn: () => api.retry(w.id), onSettled: refresh });
   const verify = useMutation({ mutationFn: () => api.verify(w.id), onSettled: refresh });
+  const start = useMutation({ mutationFn: () => api.startSandbox(w.id), onSettled: refresh });
   const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels, refetchInterval: 5_000 });
   const channel = channels.data?.find((c) => c.worktreeId === w.id);
   const report = w.sandbox?.isolation;
-  const steps = ['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap'] as const;
-  const stepLabel = { 'sandbox.create': 'Create', 'sandbox.start': 'Start', 'sandbox.verify': 'Prove isolation', 'sandbox.bootstrap': 'Install Claude Code' };
+  const steps = [...(w.isDefault ? [] : (['git.worktree'] as const)), 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap'] as const;
+  const stepLabel = {
+    'git.worktree': 'git worktree add',
+    'sandbox.create': 'Create sandbox',
+    'sandbox.start': 'Start',
+    'sandbox.verify': 'Prove isolation',
+    'sandbox.bootstrap': 'Install Claude Code',
+  };
 
   return (
     <section className="panel">
       <div className="section-head">
-        <h2>Sandbox</h2>
+        <h3 className="worktree-title">
+          {w.isDefault ? 'Main folder' : <code>{w.branch}</code>} <code className="muted path small">{w.hostPath}</code>
+        </h3>
         <span className="row">
           <Chip tone={stateTone[w.state]}>{w.state}</Chip>
           {w.state === 'ready' && (
@@ -139,6 +271,14 @@ function SandboxPanel({ worktree: w }: { project: ProjectView; worktree: Worktre
       )}
 
       <div className="row">
+        <a className="button secondary" href={`vscode://file${encodeURI(w.hostPath)}?windowId=_blank`}>
+          Open in VS Code
+        </a>
+        {w.state === 'ready' && channel?.state !== 'connected' && (
+          <button type="button" className="secondary" onClick={() => start.mutate()} disabled={start.isPending}>
+            {start.isPending ? 'Starting…' : 'Start sandbox'}
+          </button>
+        )}
         {w.state === 'ready' && (
           <button type="button" className="secondary" onClick={() => verify.mutate()} disabled={verify.isPending}>
             {verify.isPending ? 'Checking…' : 'Check isolation again'}
@@ -150,7 +290,8 @@ function SandboxPanel({ worktree: w }: { project: ProjectView; worktree: Worktre
           </button>
         )}
       </div>
-      <ErrorText error={retry.error ?? verify.error} />
+      <ErrorText error={retry.error ?? verify.error ?? start.error} />
+      {!w.isDefault && <DeleteWorktree worktree={w} />}
     </section>
   );
 }
@@ -349,6 +490,7 @@ function CommandRow({
 function PalettesPanel({ project: p }: { project: ProjectView }) {
   const qc = useQueryClient();
   const library = useQuery({ queryKey: ['palettes'], queryFn: api.palettes });
+  const updates = useQuery({ queryKey: ['updates', p.id], queryFn: () => api.updates(p.id) });
   const [choice, setChoice] = useState('');
   const done = () => qc.invalidateQueries();
   const install = useMutation({
@@ -374,7 +516,14 @@ function PalettesPanel({ project: p }: { project: ProjectView }) {
                 <strong>{find(r.id, r.version)?.palette.name ?? r.id}</strong>{' '}
                 <code className="muted">
                   {r.id}@{r.version}
-                </code>
+                </code>{' '}
+                {updates.data
+                  ?.filter((u) => u.paletteId === r.id)
+                  .map((u) => (
+                    <Chip key={u.available} tone="warn" title={`Available from ${u.from}`}>
+                      {u.available} available{u.from === 'library' ? '' : ` in ${u.from}`}
+                    </Chip>
+                  ))}
               </span>
               <ConfirmButton
                 label="Uninstall"

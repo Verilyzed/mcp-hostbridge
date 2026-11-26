@@ -161,7 +161,88 @@ export async function buildApp(opts: AppOptions) {
     return r.ok ? reply.code(204).send() : sendDomainError(reply, r.error);
   });
 
+  // --- Worktrees -------------------------------------------------------------
+  type W = { Params: { id: string } };
+  app.post<W>('/api/projects/:id/worktrees', async (req, reply) => {
+    const r = await uc.createWorktree(req.params.id, (req.body as { branch?: unknown } | undefined)?.branch);
+    return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.get<W>('/api/worktrees/:id/delete-preview', async (req, reply) => {
+    const r = await uc.previewWorktreeDeletion(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/delete', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const r = await uc.deleteWorktree(req.params.id, {
+      deleteBranch: b.deleteBranch === true,
+      deleteRemoteBranch: b.deleteRemoteBranch === true,
+      discardChanges: b.discardChanges === true,
+    });
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/start', async (req, reply) => {
+    const r = await uc.startSandbox(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<{ Querystring: { path?: string } }>('/api/lookup', async (req, reply) => {
+    if (!req.query.path) return sendProblem(reply, 400, 'InvalidArguments', '"path" is required');
+    const r = await uc.findWorktreeByPath(req.query.path);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get('/api/reconcile', async () => uc.reconcile());
+
+  // --- Marketplace ---------------------------------------------------------
+  type S = { Params: { id: string } };
+  app.get('/api/marketplace/sources', async () => uc.listSources());
+  app.post('/api/marketplace/sources', async (req, reply) => {
+    const r = await uc.addSource(req.body ?? {});
+    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.delete<S>('/api/marketplace/sources/:id', async (req, reply) => {
+    const r = await uc.removeSource(req.params.id);
+    return r.ok ? reply.code(204).send() : sendDomainError(reply, r.error);
+  });
+  app.post<S>('/api/marketplace/sources/:id/refresh', async (req, reply) => {
+    const r = await uc.refreshSource(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<S>('/api/marketplace/sources/:id/entries', async (req, reply) => {
+    const r = await uc.browseSource(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  const entryRef = (body: unknown) => {
+    const b = (body ?? {}) as { id?: unknown; version?: unknown };
+    return typeof b.id === 'string' && typeof b.version === 'string' ? { id: b.id, version: b.version } : null;
+  };
+  app.post<S>('/api/marketplace/sources/:id/preview', async (req, reply) => {
+    const ref = entryRef(req.body);
+    if (!ref) return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
+    const r = await uc.previewFromSource(req.params.id, ref.id, ref.version);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<S>('/api/marketplace/sources/:id/import', async (req, reply) => {
+    const ref = entryRef(req.body);
+    if (!ref) return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
+    const r = await uc.importFromSource(req.params.id, ref.id, ref.version);
+    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.get<S>('/api/projects/:id/updates', async (req, reply) => {
+    const r = await uc.paletteUpdates(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+
   app.post('/api/host/pick-folder', async () => ({ path: await uc.pickFolder() }));
+
+  // --- Claude login (shared by every sandbox; the secret never comes back) ---
+  app.get('/api/settings/claude-login', async () => uc.getClaudeLogin());
+  app.put('/api/settings/claude-login', async (req, reply) => {
+    const r = await uc.setClaudeLogin(req.body ?? {});
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.delete('/api/settings/claude-login', async (_req, reply) => {
+    await uc.clearClaudeLogin();
+    return reply.code(204).send();
+  });
 
   app.get('/api/events', (req, reply) => {
     reply.hijack();

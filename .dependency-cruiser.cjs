@@ -42,6 +42,13 @@ module.exports = {
       to: { path: '^(apps/(?!web)|packages/(?!core))' },
     },
     {
+      name: 'vscode-only-core',
+      comment: 'The VS Code extension talks to the daemon over HTTP; it shares only types with core.',
+      severity: 'error',
+      from: { path: '^apps/vscode/src' },
+      to: { path: '^(apps/(?!vscode)|packages/(?!core))' },
+    },
+    {
       name: 'no-circular',
       severity: 'error',
       from: {},

@@ -15,6 +15,10 @@ export function removeProject(deps: CoreDeps) {
     const worktrees = await deps.worktrees.listByProject(projectId);
     const busy = worktrees.find((wt) => wt.state === 'creating' || wt.state === 'deleting');
     if (busy) return err(errors.worktreeBusy(busy.id, busy.state));
+    const branch = worktrees.find((wt) => !wt.isDefault);
+    if (branch) {
+      return err(errors.worktreeInUse(branch.id, `Delete the branch worktrees first (${branch.branch}); they hold git state of their own`));
+    }
 
     for (const wt of worktrees) {
       const deleting = await transition(deps, wt, 'deleting');

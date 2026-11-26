@@ -45,8 +45,12 @@ export async function buildProjectView(deps: CoreDeps, project: Project): Promis
   return { ...project, worktrees: views, configDrift: driftOf(project, disk) };
 }
 
+/** `hb-<project>` for the main folder, `hb-<project>-<branch>` (≤ 63 chars, hostname-safe) for branch worktrees. */
 export function sandboxName(project: Project, worktree: Worktree): string {
-  return worktree.isDefault ? `hb-${project.slug}` : `hb-${project.slug}-${worktree.id.slice(-6)}`;
+  if (worktree.isDefault || !worktree.branch) return `hb-${project.slug}`;
+  const branch = worktree.branch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'branch';
+  const suffix = worktree.id.slice(-4).toLowerCase();
+  return `hb-${project.slug}-${branch}`.slice(0, 57).replace(/-+$/, '') + `-${suffix}`;
 }
 
 export function toDomainError(step: string, error: unknown): DomainError {

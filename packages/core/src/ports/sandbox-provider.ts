@@ -32,7 +32,7 @@ export interface SandboxProvider {
 
 /** How a human attaches a terminal. Not a lifecycle concern. */
 export interface TerminalAccess {
-  attachArgv(ref: SandboxRef, cwd: string, command: readonly string[]): string[];
+  attachArgv(ref: SandboxRef, cwd: string, command: readonly string[], user?: string): string[];
 }
 
 /** Thrown by provider adapters; use cases convert it into a domain error. */

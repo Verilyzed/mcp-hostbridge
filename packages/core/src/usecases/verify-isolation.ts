@@ -20,7 +20,7 @@ export function verifyIsolation(deps: CoreDeps) {
       return err(errors.sandboxNotRunning(sandbox.ref.name));
     }
 
-    const report = await runIsolationCheck(deps, worktree.projectId, worktree.id, sandbox);
+    const report = await runIsolationCheck(deps, worktree, sandbox);
     if (!report.ok) {
       await deps.provider.stop(sandbox.ref).catch(() => {});
       await transition(deps, worktree, 'failed', errors.isolationViolated(report).message);

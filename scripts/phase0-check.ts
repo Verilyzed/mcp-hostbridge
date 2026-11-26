@@ -16,6 +16,10 @@ import { basename, join, resolve } from 'node:path';
 import { type CoreDeps, createUseCases, InProcessEventBus, WORKSPACE_GUEST_PATH } from '@hostbridge/core';
 import {
   FakeConfigStore,
+  FakeGit,
+  FakeMarketplace,
+  InMemorySecrets,
+  InMemorySources,
   InMemoryApprovals,
   InMemoryPalettes,
   InMemoryProjects,
@@ -63,6 +67,10 @@ const deps: CoreDeps = {
   configStore: new FakeConfigStore(),
   runner,
   timers: realTimers,
+  git: new FakeGit(),
+  sources: new InMemorySources(),
+  marketplace: new FakeMarketplace(),
+  secrets: new InMemorySecrets(),
   events,
   clock: systemClock,
   ids: randomIds,

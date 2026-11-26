@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-26 · phases 0 and 1 implemented
+Status: draft · 2026-11-26 · phases 0–2 implemented
 
 ## Overview
 
@@ -22,7 +22,7 @@ The problem: running an agent directly on the host gives it access to everything
 
 - Providers other than OrbStack.
 - A hosted or multi-user service; HostBridge runs locally on the developer's machine.
-- Agent-initiated command requests (planned for a later phase).
+- Agent-initiated command requests (planned for phase 4).
 
 ## Core concepts
 
@@ -198,7 +198,8 @@ Each ticket gets its own git worktree and its own VM, created from a branch name
 **Create (from a branch name)**
 
 1. The user enters a branch name (new or existing) on the project page, or in the VS Code extension.
-2. HostBridge runs `git worktree add` on the host, by default at `<project>/../<project>.worktrees/<branch>` (configurable per project).
+2. HostBridge runs `git worktree add` on the host at `<project>/../<project>.worktrees/<branch>` (a `/` in the branch becomes `-`; a per-project location is not configurable yet). A new branch starts from the default branch.
+   The worktree's `.git` file points into the main repository's `.git` folder, so that folder is mounted into the worktree's sandbox at the same path. The isolation probe allows exactly these two mounts. The agent in a branch sandbox can therefore write the shared git metadata, which is why every host git call is hardened (see *Security model*).
 3. It creates a VM for that worktree with the project's settings, mounts the worktree folder at `/workspace`, runs the bootstrap script and installs the project's palettes.
 4. The worktree shows up in the web UI with *Open in VS Code* and *Open Claude* buttons.
 
@@ -209,7 +210,9 @@ Each ticket gets its own git worktree and its own VM, created from a branch name
 3. Optional, ticked by default only when the branch is merged: delete the local branch, and the remote branch.
 4. Command logs and the audit trail for that worktree are kept, marked as archived.
 
-Deleting is blocked while a command from that worktree is still running on the host.
+Deleting is blocked while a command from that worktree is still running or waiting for approval. "Commits not pushed" means commits that exist only on this branch (on no other branch and no remote), so deleting the branch would lose them; deleting anyway needs an explicit "discard" tick. A project with branch worktrees can only be removed after they are deleted.
+
+On daemon start and every minute, the web UI shows a reconciliation of records against reality (sandboxes named `hb-*` without a record, records whose sandbox is gone, git worktrees under `<project>.worktrees` without a record). Nothing is fixed automatically.
 
 Both flows run as the worktree state machine described under *Internal architecture*: a failed step leaves the worktree in `failed` with the option to retry or clean up, never in a half-created state the UI doesn't know about.
 
@@ -260,7 +263,7 @@ flowchart LR
 | `run_command` | Runs one enabled command by id with typed arguments; returns exit code, stdout, stderr (truncated, with a log id) |
 | `get_command_log` | Fetches the full output of an earlier run |
 | `get_project_config` | Returns the project's non-secret settings (paths, mode, enabled palettes) |
-| `request_command` | Later phase: asks the user to approve a new command (see *Command requests*) |
+| `request_command` | Phase 4: asks the user to approve a new command (see *Command requests*) |
 
 Each enabled command can also be exposed as its own MCP tool (e.g. `ios_build`), so the agent sees a clear, typed tool list instead of one generic runner. This is a per-project setting.
 
@@ -324,11 +327,23 @@ A palette is a versioned JSON file of command templates; projects install palett
 
 **Marketplace**
 
-- v1: a git repository (or a folder) containing palettes plus an `index.json`; HostBridge can be pointed at several such sources, e.g. a team-internal one.
-- Later: ratings, verified publishers and signed palettes.
-- Starter palettes: `git-host` (push with host credentials), `docker-compose`, `ios-dev`, `android-dev`, `browser-open`, `db-local`.
+- v1: a git repository (or a folder) containing palettes plus an `index.json`; HostBridge can be pointed at several such sources, e.g. a team-internal one. Git sources (https or ssh URLs) are shallow-cloned into `~/.hostbridge/marketplaces/<id>` and fast-forwarded on *Update*.
 
-## Command requests (later phase)
+```json
+{
+  "schemaVersion": 1,
+  "name": "Team palettes",
+  "palettes": [
+    { "id": "ios-dev", "version": "1.3.0", "path": "palettes/ios-dev-1.3.0.json", "description": "…" }
+  ]
+}
+```
+
+  Paths must stay inside the source; the palette file's own `id` and `version` must match its index entry. Importing from a marketplace goes through the same preview and rules as any import. Newer versions of installed palettes are shown on the project page, never applied.
+- Later: ratings, verified publishers and signed palettes.
+- Starter palettes: `git-host` (push with host credentials), `docker-compose`, `ios-dev`, `android-dev`, `flutter`, `browser-open`, `db-local`. A `pubspec.yaml` suggests `flutter` and `android-dev`.
+
+## Command requests (phase 4)
 
 When the agent needs a host command that no palette provides, it can propose one; nothing runs until the user approves it.
 
@@ -348,21 +363,54 @@ Approving "always" turns the request into a project-level override, which can la
 - **Guardrails:** rate limit per VM, no shell strings, requests expire after a timeout, and every request and decision goes to the audit log.
 - **Where approvals appear:** web UI, desktop notification, and the VS Code extension panel.
 
+## Claude login (phase 3)
+
+The user signs in to Claude once on the host; every sandbox then starts `claude` already logged in, without a browser login per VM.
+
+**How it works**
+
+```mermaid
+flowchart LR
+  U["User"] -- "claude setup-token<br/>or API key" --> UI["Web UI · Settings"]
+  UI --> KC["macOS Keychain<br/>(daemon only)"]
+  subgraph VM["Sandbox"]
+    W["hostbridge-claude<br/>(guest wrapper)"] -- "auth.get" --> RELAY["guest.js relay"]
+    W -- "exec with env" --> CC["claude"]
+  end
+  KC --> SUP["Relay supervisor"]
+  SUP -- "token over the relay channel" --- RELAY
+```
+
+- **One credential, two kinds.** Pro/Max/Team users run `claude setup-token` on the host once and paste the long-lived OAuth token (about one year) into *Settings → Claude login*; Console users paste an API key instead. The daemon stores it in the macOS Keychain, never in SQLite or `~/.hostbridge`.
+- **Delivery over the relay, not the disk.** The bootstrap installs `hostbridge-claude`, a small wrapper in the guest. It asks the relay for the credential (`auth.get`, answered only on that sandbox's channel), sets `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in its own environment and `exec`s `claude`. The token never lands in a file in the VM, in the image, or in the host's terminal command line.
+- **No first-start prompts.** The bootstrap writes `hasCompletedOnboarding: true` into the guest user's `~/.claude.json`, so `claude` skips the login and theme screens.
+- **Terminal command.** `attachArgv` starts `hostbridge-claude` instead of `claude`; the VS Code extension and *Open Claude* need no change.
+- **Rotation.** Replacing the credential in the UI applies to every sandbox on the next `claude` start; *Sign out* deletes it from the Keychain. A project can opt out and keep per-VM login.
+- **Fallback.** Without a stored credential, `hostbridge-claude` runs plain `claude`, which prompts for a login as in phases 1–2.
+
+**Not chosen**
+
+- *Copying the host's `~/.claude/.credentials.json`:* its refresh token rotates, so several VMs refreshing in parallel log each other out, and it would hand over the host's full session.
+- *An auth proxy on the host* (`ANTHROPIC_BASE_URL` pointing at a guest port forwarded over the relay; the daemon adds the credential): the token never enters the VM at all, but every API call then goes through HostBridge. This is a candidate for later if leaking the token turns out to be the bigger risk.
+
+**Accepted risk:** the agent runs as the same user as `claude` and can read the credential from its environment or ask the relay for it. A per-VM login has the same exposure; the difference is that one leaked token now works for all sandboxes. The UI says so, and *Sign out* plus a new `setup-token` revokes it.
+
 ## Quality of life
 
 Two VS Code integrations remove most of the friction: a button in the web app that opens the project, and an extension that opens Claude inside the VM from the host window.
 
 **Open in VS Code (web app)**
 
-- Mounted mode: opens the host folder locally (`vscode://file/<path>` or `code <path>`).
+- Mounted mode: opens the host folder locally (`vscode://file/<path>`), per worktree.
 - Isolated mode: opens the VM folder via Remote-SSH (`vscode://vscode-remote/ssh-remote+<vm>/home/dev/<project>`); OrbStack exposes each machine over SSH, so no extra setup is needed.
 
 **HostBridge VS Code extension**
 
 - A status-bar button and command *HostBridge: Open Claude in VM* while the host folder is open.
-- The extension asks the daemon which VM belongs to the open folder (matched by path or a `.hostbridge/project.json` marker), then opens an integrated terminal running `orb -m <vm> -w <path in VM> claude` (or `ssh` for other providers later).
+- The extension asks the daemon which worktree contains the open folder (`GET /api/lookup?path=`, deepest match by path), and the daemon returns the provider's terminal command (`orb -m <vm> -u <user> -w <path in VM> claude`), so the extension stays provider-agnostic. A stopped sandbox is started and its isolation proven again before the terminal opens.
 - Works for both modes: in mounted mode the path in VM is `/workspace`; in isolated mode it is the clone path, so you keep the host folder open in the editor while the agent works on its own copy.
-- Extras: VM status (running / stopped) in the status bar, start VM on demand, and a panel listing pending command approvals.
+- Extras: VM status (running / stopped) in the status bar, start VM on demand, a *HostBridge Approvals* view in the Explorer with Run/Deny, a notification for each new approval, and *New Worktree for Branch…* which opens the new worktree in a new window when ready.
+- Packaging: `pnpm --filter hostbridge-vscode package` builds `apps/vscode/hostbridge.vsix` for `code --install-extension`.
 
 **Other ideas**
 
@@ -483,11 +531,13 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Agent reads host files outside the project | VM mounts only the project folder; OrbStack's default `/Users` share is disabled or avoided |
 | Agent reaches other host services or the LAN | VM network restricted to internet egress + the HostBridge endpoint; daemon not bound to LAN interfaces |
 | Command injection via arguments | argv templates, no shell; Zod/JSON-schema validation; `cwd` locked to project root |
+| Agent exfiltrates the shared Claude credential | Only on the sandbox's own relay channel, never on disk; one-click sign-out and rotation in the UI; auth proxy as a later option (see *Claude login*) |
 | Malicious or careless palette from the marketplace | Import diff + explicit approval; `exec` and `approval` changes force re-approval; signed palettes later |
 | One VM acting for another project | No tokens: identity is the relay channel the daemon opened into that VM |
 | Agent edits `.hostbridge/project.json` to grant itself commands | Only the accepted config (hash in SQLite) is used; disk changes need review |
 | Agent plants symlinks (`.hostbridge`, path arguments) to reach host files | No-follow reads, `O_EXCL` writes, path params resolved and confined to the project |
 | An allowed command runs code the agent wrote (build scripts, compose files, git hooks) | Approval `ask` by default for such commands; `git-host` disables hooks; documented per palette |
+| Agent plants git hooks, `core.fsmonitor`, filter drivers or credential helpers in `.git/config`, which host git would run | Every HostBridge git call sets `core.hooksPath=/dev/null`, `core.fsmonitor=false`, blanks every configured filter driver and refuses `ext::`/`file` transports; remote operations refuse repo-local `credential.*`, `core.sshCommand`, `url.*`, `http.*` settings and non-https/ssh remotes. Tested with planted traps |
 | Agent writes a malicious file the host later executes (git hooks, `package.json` scripts, `.vscode/tasks.json`) | Warn on changes to these files in the web UI; option to mount `.git/hooks` read-only |
 | Web UI hijacked by a website (CSRF / DNS rebinding) | Daemon checks `Origin` and `Host`, requires a local session token for UI calls |
 
@@ -501,8 +551,9 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | --- | --- | --- |
 | 0 · Foundation ✅ built, check pending | Monorepo, daemon, DB · OrbStack provider · Add project + folder · Locked-down mounts | VM sees only `/workspace` (`pnpm phase0:check` on the Mac) |
 | **1 · Mounted MVP** ✅ built, check pending | Stack auto-detect · VM bootstrap script · MCP server (channel-bound, no tokens) · Palette import/export · Approvals + audit log | Claude runs a host command (`pnpm phase1:check` on the Mac) |
-| 2 · Editor + worktrees | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click |
-| 3 · Requests + more | Command requests · Isolated-mode sync · More VM providers · Signed palettes | AI proposes commands |
+| 2 · Editor + worktrees ✅ built, check pending | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click (`pnpm phase2:check` on the Mac, then the extension by hand) |
+| 3 · Central login + Flutter | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and runs `flutter_build` / `flutter_run_once` on the host (`pnpm phase3:check` on the Mac) |
+| 4 · Requests + more | Command requests · Isolated-mode sync · More VM providers · Signed palettes | AI proposes commands |
 
 Phases run in order; each closes when its "done when" check passes end to end on a real project.
 
@@ -511,8 +562,8 @@ Phases run in order; each closes when its "done when" check passes end to end on
 - [x] How do we stop OrbStack sharing `/Users`? **Isolated OrbStack machines** (`--isolated --mount <project>:/workspace`), checked by an isolation probe on every create. See *Mounted mode*.
 - [x] How does the agent reach the MCP server from an isolated machine? **A relay the daemon starts with `orbctl run`**, with a stdio shim for Claude Code. See *HostBridge MCP server*.
 - [ ] Network egress in the VM: open internet, an allowlist (Anthropic API, package registries, git host), or configurable per project?
-- [ ] Claude authentication in the VM: login per VM, an API key injected by HostBridge, or a shared credentials file? *Phase 1: the user logs in once per VM (`claude` prompts on first start).*
+- [x] Claude authentication in the VM? **Phase 3: one host login (`claude setup-token` or an API key) in the Keychain, handed to each sandbox over its relay.** See *Claude login*.
 - [ ] Default approval policy for imported commands: `ask` or `auto`? *Phase 1: a command without `approval` gets `ask`; the import preview flags every `auto` command.*
-- [ ] Where worktrees live by default: next to the project (`<project>.worktrees/`) or under `~/.hostbridge/worktrees/`?
+- [ ] Where worktrees live by default: next to the project (`<project>.worktrees/`) or under `~/.hostbridge/worktrees/`? *Phase 2: next to the project, not configurable yet.*
 - [ ] Browser UI plus daemon only, or also a desktop wrapper (Tauri / Electron)?
 - [ ] Where the first marketplace lives: an internal git repository or a public one?

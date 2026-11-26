@@ -4,6 +4,8 @@ import {
   CommandRun,
   type CommandRunRepository,
   IsolationReport,
+  MarketplaceSource,
+  type SourceRepository,
   Palette,
   type PaletteRepository,
   type Project,
@@ -19,7 +21,7 @@ import {
 } from '@hostbridge/core';
 import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Db } from './db';
-import { approvals, commandRuns, palettes, projects, sandboxes, worktrees } from './schema';
+import { approvals, commandRuns, marketplaceSources, palettes, projects, sandboxes, worktrees } from './schema';
 
 type ProjectRow = typeof projects.$inferSelect;
 const emptyStack: StackInfo = { stacks: [], suggestedPalettes: [], aptPackages: [] };
@@ -177,5 +179,22 @@ export class SqliteApprovals implements ApprovalRepository {
   async listPending() {
     const rows = await this.db.select().from(approvals).where(eq(approvals.status, 'pending'));
     return rows.map((r) => ApprovalRequest.parse(r));
+  }
+}
+
+export class SqliteSources implements SourceRepository {
+  constructor(private readonly db: Db) {}
+  async list() {
+    return (await this.db.select().from(marketplaceSources)).map((r) => MarketplaceSource.parse(r));
+  }
+  async get(id: string) {
+    const row = (await this.db.select().from(marketplaceSources).where(eq(marketplaceSources.id, id)))[0];
+    return row ? MarketplaceSource.parse(row) : null;
+  }
+  async save(source: MarketplaceSource) {
+    await this.db.insert(marketplaceSources).values(source).onConflictDoUpdate({ target: marketplaceSources.id, set: source });
+  }
+  async delete(id: string) {
+    await this.db.delete(marketplaceSources).where(eq(marketplaceSources.id, id));
   }
 }

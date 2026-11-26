@@ -4,6 +4,10 @@ import type {
   CommandOverride,
   CommandRun,
   ConfigReview,
+  DeletePreview,
+  MarketEntry,
+  MarketplaceSource,
+  PaletteUpdate,
   IsolationReport,
   Palette,
   PaletteDiff,
@@ -62,6 +66,23 @@ export const api = {
   retry: (worktreeId: string) => call<Worktree>('POST', `/api/worktrees/${worktreeId}/retry`),
   verify: (worktreeId: string) => call<IsolationReport>('POST', `/api/worktrees/${worktreeId}/verify`),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/host/pick-folder'),
+  createWorktree: (projectId: string, branch: string) => call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch }),
+  deletePreview: (worktreeId: string) => call<DeletePreview>('GET', `/api/worktrees/${worktreeId}/delete-preview`),
+  deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
+    call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),
+  startSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/start`),
+  reconcile: () => call<{ kind: string; detail: string }[]>('GET', '/api/reconcile'),
+  updates: (projectId: string) => call<PaletteUpdate[]>('GET', `/api/projects/${projectId}/updates`),
+  sources: () => call<MarketplaceSource[]>('GET', '/api/marketplace/sources'),
+  addSource: (input: { name: string; kind: 'folder' | 'git'; location: string }) =>
+    call<MarketplaceSource>('POST', '/api/marketplace/sources', input),
+  removeSource: (id: string) => call<void>('DELETE', `/api/marketplace/sources/${id}`),
+  refreshSource: (id: string) => call<MarketplaceSource>('POST', `/api/marketplace/sources/${id}/refresh`),
+  sourceEntries: (id: string) => call<MarketEntry[]>('GET', `/api/marketplace/sources/${id}/entries`),
+  previewFromSource: (id: string, ref: { id: string; version: string }) =>
+    call<PalettePreview>('POST', `/api/marketplace/sources/${id}/preview`, ref),
+  importFromSource: (id: string, ref: { id: string; version: string }) =>
+    call<PalettePreview>('POST', `/api/marketplace/sources/${id}/import`, ref),
 
   commands: (id: string) => call<{ commands: CommandInfo[]; problems: string[] }>('GET', `/api/projects/${id}/commands`),
   runs: (id: string) => call<CommandRun[]>('GET', `/api/projects/${id}/runs?limit=100`),

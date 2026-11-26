@@ -22,7 +22,7 @@ const RULES: Rule[] = [
   { stack: 'python', names: ['pyproject.toml', 'requirements.txt', 'setup.py'], apt: ['python3', 'python3-venv', 'python3-pip'] },
   { stack: 'go', names: ['go.mod'], apt: ['golang-go'] },
   { stack: 'rust', names: ['Cargo.toml'], apt: ['rustc', 'cargo'] },
-  { stack: 'flutter', names: ['pubspec.yaml'], palettes: ['ios-dev', 'android-dev'] },
+  { stack: 'flutter', names: ['pubspec.yaml'], palettes: ['flutter', 'android-dev'] },
   { stack: 'xcode', names: ['Package.swift'], suffixes: ['.xcodeproj', '.xcworkspace'], palettes: ['ios-dev'] },
   {
     stack: 'gradle',

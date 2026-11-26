@@ -189,3 +189,9 @@ td:first-child { min-width: 240px; }
 .diff > div { min-width: 0; display: grid; gap: 4px; }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Phase 2 */
+.worktree-title { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.source { display: grid; gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--line); }
+input.grow { flex: 1; min-width: 220px; }
+#new-branch { min-width: 240px; }

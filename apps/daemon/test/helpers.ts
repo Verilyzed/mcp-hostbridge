@@ -2,7 +2,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type CoreDeps, createUseCases, InProcessEventBus } from '@hostbridge/core';
-import { FakeFolders, FixedClock, ManualTasks, ManualTimers, RecordingRunner, SequentialIds } from '@hostbridge/core/testing';
+import {
+  FakeFolders,
+  FakeGit,
+  FakeMarketplace,
+  FixedClock,
+  InMemorySecrets,
+  ManualTasks,
+  ManualTimers,
+  RecordingRunner,
+  SequentialIds,
+} from '@hostbridge/core/testing';
 import { FakeSandboxProvider, type FakeProviderOptions } from '@hostbridge/provider-fake';
 import { FileProjectConfigStore, NodeFolderInspector } from '../src/adapters/host-folder';
 import { openDatabase } from '../src/adapters/sqlite/db';
@@ -12,13 +22,20 @@ import {
   SqliteProjects,
   SqliteRuns,
   SqliteSandboxes,
+  SqliteSources,
   SqliteWorktrees,
 } from '../src/adapters/sqlite/repositories';
 import type { ProcessRunner } from '@hostbridge/core';
 
 /** Real SQLite in a temp dir, fake provider, deterministic tasks. Folders: fake unless `realFolders`. */
 export async function daemonDeps(
-  opts: { provider?: FakeProviderOptions; realFolders?: boolean; runner?: ProcessRunner; timers?: CoreDeps['timers'] } = {},
+  opts: {
+    provider?: FakeProviderOptions;
+    realFolders?: boolean;
+    runner?: ProcessRunner;
+    timers?: CoreDeps['timers'];
+    git?: CoreDeps['git'];
+  } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'hb-daemon-'));
   const { db, close } = await openDatabase(join(dir, 'test.db'));
@@ -39,6 +56,10 @@ export async function daemonDeps(
     configStore: opts.realFolders ? new FileProjectConfigStore() : new (await import('@hostbridge/core/testing')).FakeConfigStore(),
     runner: opts.runner ?? new RecordingRunner(),
     timers: opts.timers ?? new ManualTimers(),
+    git: opts.git ?? new FakeGit(),
+    sources: new SqliteSources(db),
+    marketplace: new FakeMarketplace(),
+    secrets: new InMemorySecrets(),
     events,
     clock: new FixedClock(),
     ids: new SequentialIds(),

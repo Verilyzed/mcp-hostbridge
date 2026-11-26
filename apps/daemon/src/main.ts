@@ -17,9 +17,12 @@ import { builtinPalettes } from '@hostbridge/palettes';
 import { FakeSandboxProvider } from '@hostbridge/provider-fake';
 import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import pino from 'pino';
+import { HostGit } from './adapters/git';
 import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
+import { FsMarketplaceReader } from './adapters/marketplace';
 import { notifyApprovals } from './adapters/notifier';
 import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
+import { FileSecretStore, KeychainSecretStore } from './adapters/secret-store';
 import { openDatabase } from './adapters/sqlite/db';
 import {
   SqliteApprovals,
@@ -27,6 +30,7 @@ import {
   SqliteProjects,
   SqliteRuns,
   SqliteSandboxes,
+  SqliteSources,
   SqliteWorktrees,
 } from './adapters/sqlite/repositories';
 import { LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
@@ -64,6 +68,10 @@ async function main() {
         })
       : new OrbStackProvider(runner, { orbctl: config.orbctl, env: baseEnv(), spawner });
 
+  // git on the host needs the user's PATH and SSH agent (remote branch delete); nothing else.
+  const hostToolEnv: Record<string, string> = { ...baseEnv(), PATH: config.commandPath };
+  if (process.env.SSH_AUTH_SOCK) hostToolEnv.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
+
   const { db, close } = await openDatabase(
     config.provider === 'fake' ? join(config.home, 'hostbridge-fake.db') : join(config.home, 'hostbridge.db'),
   );
@@ -83,6 +91,14 @@ async function main() {
     configStore: new FileProjectConfigStore(),
     runner,
     timers: realTimers,
+    git: new HostGit(runner, hostToolEnv),
+    sources: new SqliteSources(db),
+    marketplace: new FsMarketplaceReader(runner, join(config.home, 'marketplaces'), hostToolEnv),
+    secrets:
+      process.platform === 'darwin'
+        ? new KeychainSecretStore(runner, baseEnv())
+        : new FileSecretStore(join(config.home, 'secrets.json')),
+    ...(provider instanceof OrbStackProvider ? { terminal: provider } : {}),
     ...(process.platform === 'darwin' ? { folderPicker: new MacFolderPicker(runner) } : {}),
     events,
     clock: systemClock,

@@ -24,6 +24,11 @@ const STATUS: Record<DomainErrorCode, number> = {
   ConfigInvalid: 422,
   ConfigChanged: 409,
   ConfigUnsafe: 409,
+  NotAGitRepository: 422,
+  WorktreeDirty: 409,
+  WorktreeInUse: 409,
+  SourceInvalid: 422,
+  SourceNotFound: 404,
 };
 
 /** The single DomainError -> HTTP mapping (RFC 9457 problem details). */

@@ -61,6 +61,7 @@ export function addProject(deps: CoreDeps) {
       branch: null,
       isDefault: true,
       hostPath,
+      gitCommonDir: null,
       state: 'creating',
       completedSteps: [],
       lastError: null,

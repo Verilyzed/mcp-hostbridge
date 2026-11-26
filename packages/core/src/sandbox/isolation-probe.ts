@@ -43,7 +43,13 @@ export function isolationProbeArgv(guestPath: string): string[] {
  * Turns probe output into a report. Fails closed: missing or unexpected output
  * marks the check as failed rather than passing it.
  */
-export function parseIsolationProbe(stdout: string, guestPath: string, checkedAt: string): IsolationReport {
+export function parseIsolationProbe(
+  stdout: string,
+  guestPath: string,
+  checkedAt: string,
+  /** Other host folders this sandbox is meant to see (a branch worktree's main `.git`). */
+  alsoAllowed: readonly string[] = [],
+): IsolationReport {
   const values = new Map<string, string[]>();
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
@@ -56,7 +62,8 @@ export function parseIsolationProbe(stdout: string, guestPath: string, checkedAt
   const one = (key: string) => values.get(key)?.[0];
   const complete = one('probe') === 'v1' && one('end') === 'v1';
   const hostMounts = [...new Set((values.get('mount') ?? []).map(unescapeMountPath))].sort();
-  const unexpected = hostMounts.filter((m) => m !== guestPath);
+  const unexpected = hostMounts.filter((m) => m !== guestPath && !alsoAllowed.includes(m));
+  const usersExplained = alsoAllowed.some((m) => m.startsWith('/Users/'));
 
   const checks: IsolationCheck[] = [
     {
@@ -76,14 +83,14 @@ export function parseIsolationProbe(stdout: string, guestPath: string, checkedAt
       ok: complete && unexpected.length === 0,
       detail:
         unexpected.length === 0
-          ? `No host folders other than ${guestPath} are mounted`
+          ? `No host folders other than ${[guestPath, ...alsoAllowed].join(' and ')} are mounted`
           : `Other host folders are mounted: ${unexpected.join(', ')}`,
     },
     {
       id: 'no-mac-home',
-      ok: complete && one('users') === 'absent' && one('mntmac') === 'empty',
+      ok: complete && (one('users') === 'absent' || usersExplained) && one('mntmac') === 'empty',
       detail:
-        one('users') === 'absent' && one('mntmac') === 'empty'
+        (one('users') === 'absent' || usersExplained) && one('mntmac') === 'empty'
           ? '/Users and /mnt/mac are not visible'
           : [one('users') !== 'absent' && '/Users exists', one('mntmac') !== 'empty' && '/mnt/mac is not empty']
               .filter(Boolean)

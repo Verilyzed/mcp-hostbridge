@@ -9,7 +9,11 @@ import type {
   WorktreeRepository,
 } from '../ports/repositories';
 import type { SandboxProvider } from '../ports/sandbox-provider';
+import type { GitPort } from '../ports/git';
+import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { ProcessRunner } from '../ports/process-runner';
+import type { SecretStore } from '../ports/secret-store';
+import type { TerminalAccess } from '../ports/sandbox-provider';
 import type { BackgroundTasks, Clock, IdGenerator, Timers } from '../ports/system';
 
 export interface CoreSettings {
@@ -43,6 +47,13 @@ export interface CoreDeps {
   /** Runs approved commands on the host. */
   runner: ProcessRunner;
   timers: Timers;
+  git: GitPort;
+  sources: SourceRepository;
+  marketplace: MarketplaceReader;
+  /** Host secret storage (Keychain on macOS) for the shared Claude login. */
+  secrets: SecretStore;
+  /** How a person attaches a terminal to a sandbox (provider-specific), if supported. */
+  terminal?: TerminalAccess;
   folderPicker?: FolderPicker;
   events: EventBus;
   clock: Clock;

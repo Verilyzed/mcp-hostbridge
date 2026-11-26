@@ -7,8 +7,20 @@ import { Chip, ErrorText } from './ui';
 export function ProjectsPage({ provider }: { provider: ProviderInfo | undefined }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
   const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels, refetchInterval: 5_000 });
+  const reconcile = useQuery({ queryKey: ['reconcile'], queryFn: api.reconcile, refetchInterval: 60_000 });
   return (
     <>
+      {(reconcile.data?.length ?? 0) > 0 && (
+        <section className="panel attention">
+          <h2>Things HostBridge did not expect</h2>
+          <p className="muted small">Nothing was changed automatically. Clean these up or retry from the project page.</p>
+          <ul>
+            {reconcile.data?.map((f) => (
+              <li key={f.detail}>{f.detail}</li>
+            ))}
+          </ul>
+        </section>
+      )}
       <section>
         <div className="section-head">
           <h1>Projects</h1>
@@ -41,6 +53,11 @@ function ProjectRow({ project: p, connected }: { project: ProjectView; connected
         <span className="row">
           {wt && <Chip tone={stateTone[wt.state]}>{wt.state}</Chip>}
           {wt?.state === 'ready' && <Chip tone={connected ? 'ok' : 'muted'}>{connected ? 'agent link up' : 'agent link down'}</Chip>}
+          {p.worktrees.length > 1 && (
+            <span className="muted small">
+              +{p.worktrees.length - 1} worktree{p.worktrees.length === 2 ? '' : 's'}
+            </span>
+          )}
           {p.configDrift !== 'none' && <Chip tone="warn">project.json changed</Chip>}
           <span className="muted small">
             {p.config.palettes.length} palette{p.config.palettes.length === 1 ? '' : 's'}

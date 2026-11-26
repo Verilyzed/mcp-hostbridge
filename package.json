@@ -9,14 +9,15 @@
   "scripts": {
     "dev": "pnpm --filter @hostbridge/daemon dev",
     "dev:web": "pnpm --filter @hostbridge/web dev",
-    "build": "pnpm --filter @hostbridge/web build",
+    "build": "pnpm --filter @hostbridge/web build && pnpm --filter hostbridge-vscode build",
     "typecheck": "pnpm -r typecheck && tsc -p scripts/tsconfig.json",
     "test": "vitest run",
     "test:integration": "HB_INTEGRATION=1 vitest run --project integration",
     "lint:deps": "depcruise apps packages --config .dependency-cruiser.cjs",
     "check": "pnpm typecheck && pnpm lint:deps && pnpm test && pnpm build",
     "phase0:check": "tsx scripts/phase0-check.ts",
-    "phase1:check": "tsx scripts/phase1-check.ts"
+    "phase1:check": "tsx scripts/phase1-check.ts",
+    "phase2:check": "tsx scripts/phase2-check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

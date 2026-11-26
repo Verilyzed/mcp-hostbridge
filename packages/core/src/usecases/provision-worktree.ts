@@ -14,24 +14,38 @@ import { sandboxName, toDomainError, transition } from './shared';
  */
 export function provisionWorktree(deps: CoreDeps) {
   return async (worktreeId: string): Promise<Result<Worktree, DomainError>> => {
-    let worktree = await deps.worktrees.get(worktreeId);
+    let worktree: Worktree | null = await deps.worktrees.get(worktreeId);
     if (!worktree) return err(errors.worktreeNotFound(worktreeId));
     if (worktree.state !== 'creating') return err(errors.worktreeBusy(worktreeId, worktree.state));
     const project = await deps.projects.get(worktree.projectId);
     if (!project) return err(errors.projectNotFound(worktree.projectId));
 
-    let step: ProvisionStep = 'sandbox.create';
+    let step: ProvisionStep = 'git.worktree';
     const done = async (s: ProvisionStep) => {
       worktree = { ...(worktree as Worktree), completedSteps: [...(worktree as Worktree).completedSteps, s] };
       await deps.worktrees.save(worktree);
     };
 
     try {
+      // 0. branch worktrees: `git worktree add` on the host (hardened git, see GitPort)
+      if (!worktree.isDefault && worktree.branch) {
+        const existing = (await deps.git.worktreeList(project.hostPath)).find((w) => w.path === worktree?.hostPath);
+        if (!existing) {
+          const create = !(await deps.git.branchExists(project.hostPath, worktree.branch));
+          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, { create });
+        }
+        await done(step);
+      }
+
       // 1. create (or reuse the sandbox this worktree already owns)
+      step = 'sandbox.create';
       const spec: SandboxSpec = {
         name: sandboxName(project, worktree),
         image: deps.settings.sandboxImage,
-        mounts: [{ hostPath: worktree.hostPath, guestPath: WORKSPACE_GUEST_PATH }],
+        mounts: [
+          { hostPath: worktree.hostPath, guestPath: WORKSPACE_GUEST_PATH },
+          ...(worktree.gitCommonDir ? [{ hostPath: worktree.gitCommonDir, guestPath: worktree.gitCommonDir }] : []),
+        ],
         isolateNetwork: deps.settings.isolateNetwork,
       };
       let sandbox = await deps.sandboxes.getByWorktree(worktree.id);
@@ -64,7 +78,7 @@ export function provisionWorktree(deps: CoreDeps) {
 
       // 3. verify isolation; a sandbox that sees more than /workspace is never left running
       step = 'sandbox.verify';
-      const report = await runIsolationCheck(deps, project.id, worktree.id, sandbox);
+      const report = await runIsolationCheck(deps, worktree, sandbox);
       if (!report.ok) {
         await deps.provider.stop(sandbox.ref).catch(() => {});
         const error = errors.isolationViolated(report);

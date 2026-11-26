@@ -1,4 +1,7 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
+import type { MarketplaceSource } from '../domain/marketplace';
+import type { GitPort, RepoInfo, WorktreeInspection } from '../ports/git';
+import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { Project } from '../domain/project';
 import type { Sandbox } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
@@ -13,6 +16,7 @@ import type {
   StoredPalette,
   WorktreeRepository,
 } from '../ports/repositories';
+import type { SecretStore } from '../ports/secret-store';
 import type { BackgroundTasks, Clock, IdGenerator, Timers } from '../ports/system';
 
 /** In-memory fakes for every non-provider port. Used by tests and dev mode. */
@@ -229,5 +233,117 @@ export class ManualTasks implements BackgroundTasks {
     for (let next = this.queued.shift(); next; next = this.queued.shift()) {
       await next.task().catch((e) => void this.failures.push(e));
     }
+  }
+}
+
+/** An in-memory git: one repo per registered top folder. */
+export class FakeGit implements GitPort {
+  readonly repos = new Map<string, { info: RepoInfo; branches: Set<string>; worktrees: Map<string, string> }>();
+  readonly calls: string[] = [];
+  inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null };
+  failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote', string>> = {};
+
+  addRepo(topLevel: string, branches: string[] = ['main']) {
+    this.repos.set(topLevel, {
+      info: { topLevel, commonDir: `${topLevel}/.git`, defaultBranch: branches[0] ?? 'main' },
+      branches: new Set(branches),
+      worktrees: new Map(),
+    });
+  }
+  #repo(path: string) {
+    const r = this.repos.get(path);
+    if (!r) throw new Error(`not a repo: ${path}`);
+    return r;
+  }
+  #fail(op: keyof FakeGit['failOnce']) {
+    const m = this.failOnce[op];
+    if (m) {
+      delete this.failOnce[op];
+      throw new Error(m);
+    }
+  }
+  async repoInfo(path: string) {
+    return this.repos.get(path)?.info ?? null;
+  }
+  async branchExists(repo: string, branch: string) {
+    return this.#repo(repo).branches.has(branch);
+  }
+  async worktreeList(repo: string) {
+    const r = this.repos.get(repo);
+    if (!r) return [];
+    return [{ path: repo, branch: r.info.defaultBranch }, ...[...r.worktrees].map(([path, branch]) => ({ path, branch }))];
+  }
+  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean }) {
+    this.calls.push(`add ${path} ${branch}${opts.create ? ' (new)' : ''}`);
+    this.#fail('add');
+    const r = this.#repo(repo);
+    r.branches.add(branch);
+    r.worktrees.set(path, branch);
+  }
+  async worktreeRemove(repo: string, path: string, opts: { force: boolean }) {
+    this.calls.push(`remove ${path}${opts.force ? ' --force' : ''}`);
+    this.#fail('remove');
+    this.#repo(repo).worktrees.delete(path);
+  }
+  async worktreePrune(repo: string) {
+    this.calls.push(`prune ${repo}`);
+  }
+  async inspect(_path: string, _branch: string, _default: string | null) {
+    return JSON.parse(JSON.stringify(this.inspection)) as WorktreeInspection;
+  }
+  async deleteBranch(repo: string, branch: string, opts: { force: boolean }) {
+    this.calls.push(`branch -${opts.force ? 'D' : 'd'} ${branch}`);
+    this.#fail('deleteBranch');
+    this.#repo(repo).branches.delete(branch);
+  }
+  async deleteRemoteBranch(_repo: string, remote: string, branch: string) {
+    this.calls.push(`push ${remote} --delete ${branch}`);
+    this.#fail('deleteRemote');
+  }
+}
+
+export class InMemorySources implements SourceRepository {
+  readonly rows = new Map<string, MarketplaceSource>();
+  async list() {
+    return [...this.rows.values()].map(clone);
+  }
+  async get(id: string) {
+    const row = this.rows.get(id);
+    return row ? clone(row) : null;
+  }
+  async save(source: MarketplaceSource) {
+    this.rows.set(source.id, clone(source));
+  }
+  async delete(id: string) {
+    this.rows.delete(id);
+  }
+}
+
+/** Files per source location. */
+export class FakeMarketplace implements MarketplaceReader {
+  readonly files = new Map<string, Record<string, string>>();
+  refreshError: string | null = null;
+  async refresh(source: MarketplaceSource) {
+    if (this.refreshError) throw new Error(this.refreshError);
+    if (!this.files.has(source.location)) throw new Error(`${source.location} not found`);
+  }
+  async readFile(source: MarketplaceSource, path: string) {
+    const text = this.files.get(source.location)?.[path];
+    if (text === undefined) throw new Error(`no such file ${path}`);
+    return text;
+  }
+  async forget() {}
+}
+
+export class InMemorySecrets implements SecretStore {
+  readonly rows = new Map<string, string>();
+  async get(name: string) {
+    return this.rows.get(name) ?? null;
+  }
+  async set(name: string, value: string) {
+    this.rows.set(name, value);
+  }
+  async delete(name: string) {
+    this.rows.delete(name);
   }
 }

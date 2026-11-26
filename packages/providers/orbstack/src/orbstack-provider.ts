@@ -151,8 +151,8 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
     return (await this.#machines()).map(toRef);
   }
 
-  attachArgv(ref: SandboxRef, cwd: string, command: readonly string[]): string[] {
-    return ['orb', '-m', ref.name, '-w', cwd, ...command];
+  attachArgv(ref: SandboxRef, cwd: string, command: readonly string[], user?: string): string[] {
+    return ['orb', '-m', ref.name, ...(user ? ['-u', user] : []), '-w', cwd, ...command];
   }
 
   async #machines(): Promise<OrbMachine[]> {

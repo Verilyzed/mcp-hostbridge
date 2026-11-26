@@ -6,3 +6,4 @@ coverage/
 .hostbridge-dev/
 .pnpm-store/
 .claude/settings.local.json
+*.vsix

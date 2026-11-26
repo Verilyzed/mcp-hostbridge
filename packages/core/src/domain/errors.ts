@@ -27,7 +27,12 @@ export type DomainError =
   | { code: 'PaletteInUse'; message: string; paletteId: string; projectIds: string[] }
   | { code: 'ConfigInvalid'; message: string; issues: { path: string; message: string }[] }
   | { code: 'ConfigChanged'; message: string }
-  | { code: 'ConfigUnsafe'; message: string };
+  | { code: 'ConfigUnsafe'; message: string }
+  | { code: 'NotAGitRepository'; message: string; path: string }
+  | { code: 'WorktreeDirty'; message: string; worktreeId: string }
+  | { code: 'WorktreeInUse'; message: string; worktreeId: string }
+  | { code: 'SourceInvalid'; message: string }
+  | { code: 'SourceNotFound'; message: string; sourceId: string };
 
 export type DomainErrorCode = DomainError['code'];
 
@@ -150,4 +155,21 @@ export const errors = {
     message: '.hostbridge/project.json changed on disk since you last saw it; review it first',
   }),
   configUnsafe: (reason: string): DomainError => ({ code: 'ConfigUnsafe', message: `project.json cannot be used: ${reason}` }),
+  notAGitRepository: (path: string): DomainError => ({
+    code: 'NotAGitRepository',
+    message: `${path} is not the top folder of a git repository`,
+    path,
+  }),
+  worktreeDirty: (worktreeId: string, what: string): DomainError => ({
+    code: 'WorktreeDirty',
+    message: `The worktree has ${what}. Confirm that you want to discard it.`,
+    worktreeId,
+  }),
+  worktreeInUse: (worktreeId: string, why: string): DomainError => ({ code: 'WorktreeInUse', message: why, worktreeId }),
+  sourceInvalid: (message: string): DomainError => ({ code: 'SourceInvalid', message }),
+  sourceNotFound: (sourceId: string): DomainError => ({
+    code: 'SourceNotFound',
+    message: `Marketplace source not found: ${sourceId}`,
+    sourceId,
+  }),
 } as const;

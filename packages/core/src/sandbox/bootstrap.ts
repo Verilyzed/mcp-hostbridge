@@ -9,6 +9,7 @@ export const GUEST_DIR = '/opt/hostbridge';
 export const GUEST_NODE = '/opt/hostbridge/node/bin/node';
 export const GUEST_SCRIPT = '/opt/hostbridge/guest.js';
 export const GUEST_MCP_COMMAND = '/usr/local/bin/hostbridge-mcp';
+export const GUEST_CLAUDE_COMMAND = '/usr/local/bin/hostbridge-claude';
 export const MCP_SERVER_NAME = 'hostbridge';
 
 const NODE_VERSION = '22.23.5';
@@ -56,8 +57,6 @@ if ! command -v claude >/dev/null 2>&1; then
   aptq install -y --no-install-recommends claude-code
 fi
 
-printf '#!/bin/sh\\nexec ${GUEST_NODE} ${GUEST_SCRIPT} mcp "$@"\\n' > ${GUEST_MCP_COMMAND}
-chmod 0755 ${GUEST_MCP_COMMAND}
 echo "bootstrap=${BOOTSTRAP_VERSION}"
 echo "node=$(${GUEST_NODE} --version)"
 echo "claude=$(claude --version 2>/dev/null | head -n 1)"
@@ -71,12 +70,27 @@ export function rootBootstrapArgv(aptPackages: readonly string[]): string[] {
   return ['/bin/sh', '-c', ROOT_SCRIPT, 'hb-bootstrap', ...packages];
 }
 
-/** Runs as root with the guest agent source on stdin. */
+const wrapper = (target: string, mode: string) =>
+  `printf '#!/bin/sh\\nexec ${GUEST_NODE} ${GUEST_SCRIPT} ${mode} "$@"\\n' > ${target}.tmp && chmod 0755 ${target}.tmp && mv ${target}.tmp ${target}`;
+
+/**
+ * Runs as root with the guest agent source on stdin: installs guest.js and the
+ * `hostbridge-mcp` / `hostbridge-claude` wrappers. Idempotent; the daemon runs it
+ * again before every relay start so older sandboxes get the current agent.
+ */
 export function installGuestArgv(): string[] {
   return [
     '/bin/sh',
     '-c',
-    `umask 022 && mkdir -p ${GUEST_DIR} && cat > ${GUEST_SCRIPT}.tmp && mv ${GUEST_SCRIPT}.tmp ${GUEST_SCRIPT}`,
+    [
+      'set -e',
+      'umask 022',
+      `mkdir -p ${GUEST_DIR}`,
+      `cat > ${GUEST_SCRIPT}.tmp`,
+      `mv ${GUEST_SCRIPT}.tmp ${GUEST_SCRIPT}`,
+      wrapper(GUEST_MCP_COMMAND, 'mcp'),
+      wrapper(GUEST_CLAUDE_COMMAND, 'claude'),
+    ].join('\n'),
     'hb-install-guest',
   ];
 }
@@ -89,6 +103,14 @@ export function registerMcpArgv(): string[] {
     `claude mcp remove --scope user ${MCP_SERVER_NAME} >/dev/null 2>&1 || true; claude mcp add --scope user ${MCP_SERVER_NAME} -- ${GUEST_MCP_COMMAND}`,
     'hb-register-mcp',
   ];
+}
+
+/**
+ * How a person starts Claude in a sandbox: the guest agent fetches the shared
+ * Claude login over the relay (if one is set), then runs `claude` with it.
+ */
+export function claudeLaunchArgv(): string[] {
+  return [GUEST_CLAUDE_COMMAND];
 }
 
 /** The relay: started by the daemon, stays connected over stdio. */

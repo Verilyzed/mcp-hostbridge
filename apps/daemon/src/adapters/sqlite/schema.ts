@@ -24,6 +24,7 @@ export const worktrees = sqliteTable('worktrees', {
   branch: text('branch'),
   isDefault: integer('is_default', { mode: 'boolean' }).notNull(),
   hostPath: text('host_path').notNull(),
+  gitCommonDir: text('git_common_dir'),
   state: text('state', { enum: ['creating', 'ready', 'failed', 'deleting'] }).notNull(),
   completedSteps: text('completed_steps', { mode: 'json' })
     .$type<string[]>()
@@ -67,6 +68,7 @@ export const commandRuns = sqliteTable(
     id: text('id').primaryKey(),
     projectId: text('project_id').notNull(),
     worktreeId: text('worktree_id').notNull(),
+    branch: text('branch'),
     commandId: text('command_id').notNull(),
     paletteId: text('palette_id').notNull(),
     paletteVersion: text('palette_version').notNull(),
@@ -106,3 +108,13 @@ export const approvals = sqliteTable(
   },
   (t) => [index('approvals_status').on(t.status)],
 );
+
+export const marketplaceSources = sqliteTable('marketplace_sources', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  kind: text('kind', { enum: ['folder', 'git'] }).notNull(),
+  location: text('location').notNull(),
+  lastRefreshedAt: text('last_refreshed_at'),
+  lastError: text('last_error'),
+  createdAt: text('created_at').notNull(),
+});

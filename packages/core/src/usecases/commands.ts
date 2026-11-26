@@ -171,6 +171,7 @@ export function commandUseCases(deps: CoreDeps) {
         id: deps.ids.next('run'),
         projectId: ctx.projectId,
         worktreeId: ctx.worktreeId,
+        branch: worktree.branch,
         commandId,
         paletteId: cmd.paletteId,
         paletteVersion: cmd.paletteVersion,

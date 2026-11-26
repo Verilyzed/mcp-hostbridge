@@ -2,7 +2,7 @@
 
 HostBridge runs AI coding agents inside isolated VMs next to your project folders, and will let them run only the host commands you approve over MCP. The full design is in [docs/design.md](docs/design.md).
 
-**Status: phase 1 (mounted MVP).** Add a project folder; HostBridge creates an isolated OrbStack machine that mounts only that folder at `/workspace`, proves it, installs Claude Code, and connects it to a `hostbridge` MCP server. Claude can then run the host commands you allow (palettes), with approvals and an audit log.
+**Status: phase 2 (editor and worktrees).** Add a project folder; HostBridge creates an isolated OrbStack machine that mounts only that folder at `/workspace`, proves it, installs Claude Code, and connects it to a `hostbridge` MCP server. Claude can then run the host commands you allow (palettes), with approvals and an audit log.
 
 ## Requirements
 
@@ -23,6 +23,12 @@ Open http://127.0.0.1:7420, choose a folder and add the project. The sandbox `hb
 2. Start Claude in the sandbox: `orb -m hb-<name> -w /workspace claude` (copy it from the project page). Log in once per sandbox.
 3. Ask Claude to use HostBridge, for example "list the host commands you can run". Commands set to *ask* show up at the top of the web UI until you run or deny them.
 
+Per ticket, enter a branch name under *Worktrees* on the project page (or run *HostBridge: New Worktree for Branch…* in VS Code). HostBridge adds a git worktree next to the project (`<project>.worktrees/<branch>`) with its own sandbox. *Delete worktree…* shows what would be lost, then removes the sandbox, the worktree and, if you tick it, the local and remote branch.
+
+**VS Code:** `pnpm --filter hostbridge-vscode package`, then `code --install-extension apps/vscode/hostbridge.vsix`. Open a project or worktree folder and click the sandbox name in the status bar to open Claude in it. Approvals also appear in the Explorer view *HostBridge Approvals*.
+
+**Marketplaces:** on the Palettes page, add a git repository or folder with an `index.json` (format in `docs/design.md`). Newer versions of installed palettes show up on each project.
+
 Every run is in the project's audit log. If `.hostbridge/project.json` changes on disk (git pull, or the agent), the project page asks you to review it; until then the accepted version stays in force.
 
 For UI work, run `pnpm dev:web` as well and open the Vite URL. It proxies `/api` to the daemon using the token from `~/.hostbridge/daemon.json`.
@@ -30,6 +36,13 @@ For UI work, run `pnpm dev:web` as well and open the Vite URL. It proxies `/api`
 Without OrbStack (for example inside a Linux VM), start the daemon with a fake provider: `HB_PROVIDER=fake pnpm dev`. Its "sandboxes" run the relay locally; the daemon prints the socket to use with `HB_SOCKET=… node packages/guest/guest.js call list_commands`.
 
 ## "Done when" checks
+
+Phase 2, with the daemon running:
+
+```sh
+pnpm phase2:check              # throwaway repo: worktree + sandbox from a branch, Claude/git inside it, one-call delete
+pnpm phase2:check --keep       # keep it, then open it in VS Code with the extension installed
+```
 
 Phase 1, with the daemon running (`pnpm dev`):
 
@@ -66,7 +79,8 @@ The check runs the real *add project* use case against OrbStack and prints each 
 | `packages/guest` | `guest.js`, copied into each sandbox: the relay and the stdio MCP server Claude starts |
 | `apps/daemon` | Composition root, REST + SSE, MCP server and relay supervisor, SQLite (Drizzle + `node:sqlite`), process runner |
 | `apps/web` | React UI (Vite, TanStack Query) |
-| `scripts/phase0-check.ts`, `scripts/phase1-check.ts` | End-to-end checks against real OrbStack |
+| `apps/vscode` | VS Code extension (status bar, Open Claude, approvals view, new worktree) |
+| `scripts/phase{0,1,2}-check.ts` | End-to-end checks against real OrbStack |
 
 ## Commands
 
@@ -102,5 +116,6 @@ All settings are environment variables read by the daemon.
 - The agent reaches the host only through the relay the daemon starts in its sandbox. The channel itself identifies the project; there are no tokens to steal.
 - Host commands are argv templates, never shell strings. Arguments are validated against each param's enum, pattern or type; path arguments must resolve inside the project.
 - `.hostbridge/project.json` is only a proposal until you accept it, because the agent can write it.
+- The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The `git-host` palette (1.1.0) disables the same, except a repo-set credential helper: check `.git/config` before approving pushes.
 - Commands that build or run project code (Xcode builds, `docker compose up`) run code the agent may have written, on your Mac. Keep those on *ask*.
 - OrbStack isolated machines share one Linux kernel; this is not a boundary against kernel exploits.

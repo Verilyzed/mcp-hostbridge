@@ -1,0 +1,109 @@
+{
+  "name": "hostbridge-vscode",
+  "displayName": "HostBridge",
+  "description": "Open Claude in the HostBridge sandbox for this folder, approve host commands, and create worktrees per branch.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "hostbridge-local",
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "main": "./dist/extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "hostbridge.openClaude",
+        "title": "Open Claude in Sandbox",
+        "category": "HostBridge",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "hostbridge.startSandbox",
+        "title": "Start Sandbox",
+        "category": "HostBridge"
+      },
+      {
+        "command": "hostbridge.newWorktree",
+        "title": "New Worktree for Branch…",
+        "category": "HostBridge"
+      },
+      {
+        "command": "hostbridge.openWebUi",
+        "title": "Open HostBridge",
+        "category": "HostBridge"
+      },
+      {
+        "command": "hostbridge.refresh",
+        "title": "Refresh",
+        "category": "HostBridge",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "hostbridge.approve",
+        "title": "Run it",
+        "category": "HostBridge",
+        "icon": "$(check)"
+      },
+      {
+        "command": "hostbridge.deny",
+        "title": "Deny",
+        "category": "HostBridge",
+        "icon": "$(close)"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "hostbridge.approvals",
+          "name": "HostBridge Approvals"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "hostbridge.refresh",
+          "when": "view == hostbridge.approvals",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "hostbridge.approve",
+          "when": "view == hostbridge.approvals && viewItem == approval",
+          "group": "inline@1"
+        },
+        {
+          "command": "hostbridge.deny",
+          "when": "view == hostbridge.approvals && viewItem == approval",
+          "group": "inline@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "hostbridge.approve",
+          "when": "false"
+        },
+        {
+          "command": "hostbridge.deny",
+          "when": "false"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --outfile=dist/extension.cjs",
+    "package": "pnpm build && vsce package --no-dependencies --skip-license --allow-missing-repository --out hostbridge.vsix",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@hostbridge/core": "workspace:*",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2"
+  }
+}

@@ -2,12 +2,16 @@ import { FakeSandboxProvider, type FakeProviderOptions } from '@hostbridge/provi
 import { type CoreDeps, createUseCases, type DomainEvent, InProcessEventBus } from '../src';
 import {
   FakeConfigStore,
+  FakeGit,
+  FakeMarketplace,
+  InMemorySources,
   FakeFolders,
   FixedClock,
   InMemoryApprovals,
   InMemoryPalettes,
   InMemoryProjects,
   InMemoryRuns,
+  InMemorySecrets,
   InMemorySandboxes,
   InMemoryWorktrees,
   ManualTasks,
@@ -28,6 +32,9 @@ export function harness(
   const configStore = new FakeConfigStore();
   const runner = new RecordingRunner();
   const timers = new ManualTimers();
+  const git = new FakeGit();
+  const marketplace = new FakeMarketplace();
+  const secrets = new InMemorySecrets();
   const deps: CoreDeps = {
     projects: new InMemoryProjects(),
     worktrees: new InMemoryWorktrees(),
@@ -40,6 +47,11 @@ export function harness(
     configStore,
     runner,
     timers,
+    git,
+    sources: new InMemorySources(),
+    marketplace,
+    secrets,
+    terminal: { attachArgv: (ref, cwd, cmd, user) => ['attach', ref.name, cwd, user ?? '-', ...cmd] },
     events,
     clock: new FixedClock(),
     ids: new SequentialIds(),
@@ -52,5 +64,5 @@ export function harness(
       host: { os: 'darwin', path: '/usr/bin:/bin', env: { HOME: '/Users/dev', SECRET_TOKEN: 'x', DOCKER_HOST: 'unix:///d' } },
     },
   };
-  return { deps, provider, tasks, folders, configStore, runner, timers, events: seen, uc: createUseCases(deps) };
+  return { deps, secrets, provider, tasks, folders, configStore, runner, timers, git, marketplace, events: seen, uc: createUseCases(deps) };
 }

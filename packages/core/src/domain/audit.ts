@@ -12,6 +12,8 @@ export const CommandRun = z.object({
   id: z.string(),
   projectId: z.string(),
   worktreeId: z.string(),
+  /** Branch of the worktree at the time; kept after the worktree is deleted (archived runs). */
+  branch: z.string().nullable(),
   commandId: z.string(),
   paletteId: z.string(),
   paletteVersion: z.string(),
