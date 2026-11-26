@@ -1,0 +1,19 @@
+{
+  "name": "@hostbridge/provider-orbstack",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@hostbridge/core": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@hostbridge/provider-contract": "workspace:*"
+  }
+}

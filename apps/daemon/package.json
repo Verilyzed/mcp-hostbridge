@@ -1,0 +1,29 @@
+{
+  "name": "@hostbridge/daemon",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "hostbridge": "./src/main.ts"
+  },
+  "scripts": {
+    "dev": "HB_LOG=stdout tsx watch --disable-warning=ExperimentalWarning src/main.ts",
+    "start": "tsx --disable-warning=ExperimentalWarning src/main.ts",
+    "db:generate": "drizzle-kit generate",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@hostbridge/core": "workspace:*",
+    "@hostbridge/provider-fake": "workspace:*",
+    "@hostbridge/provider-orbstack": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.8",
+    "zod": "^4.6.7",
+    "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.31.11",
+    "@hostbridge/core": "workspace:*"
+  }
+}

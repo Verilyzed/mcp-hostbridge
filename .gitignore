@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+.hostbridge-dev/
+.pnpm-store/
+.claude/settings.local.json

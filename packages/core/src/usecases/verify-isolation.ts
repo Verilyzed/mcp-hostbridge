@@ -1,0 +1,30 @@
+import { errors, type DomainError } from '../domain/errors';
+import { err, ok, type Result } from '../domain/result';
+import type { IsolationReport } from '../domain/sandbox';
+import type { CoreDeps } from './deps';
+import { runIsolationCheck } from './isolation';
+import { transition } from './shared';
+
+/**
+ * Re-checks, on demand, that a ready worktree's sandbox still sees only /workspace.
+ * A failed check stops the sandbox and moves the worktree to `failed`.
+ */
+export function verifyIsolation(deps: CoreDeps) {
+  return async (worktreeId: string): Promise<Result<IsolationReport, DomainError>> => {
+    const worktree = await deps.worktrees.get(worktreeId);
+    if (!worktree) return err(errors.worktreeNotFound(worktreeId));
+    if (worktree.state !== 'ready') return err(errors.worktreeBusy(worktreeId, worktree.state));
+    const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+    if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
+    if ((await deps.provider.status(sandbox.ref)) !== 'running') {
+      return err(errors.sandboxNotRunning(sandbox.ref.name));
+    }
+
+    const report = await runIsolationCheck(deps, worktree.projectId, worktree.id, sandbox);
+    if (!report.ok) {
+      await deps.provider.stop(sandbox.ref).catch(() => {});
+      await transition(deps, worktree, 'failed', errors.isolationViolated(report).message);
+    }
+    return ok(report);
+  };
+}

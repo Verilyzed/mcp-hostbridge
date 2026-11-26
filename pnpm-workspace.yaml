@@ -1,0 +1,10 @@
+packages:
+  - apps/*
+  - packages/core
+  - packages/providers/*
+
+# The repo is shared between the macOS host (where the daemon runs) and Linux
+# VMs (where agents and CI may run). Install native optional binaries for both.
+supportedArchitectures:
+  os: [darwin, linux]
+  cpu: [arm64, x64]
