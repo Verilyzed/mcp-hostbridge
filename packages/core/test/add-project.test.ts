@@ -14,7 +14,7 @@ describe('addProject', () => {
     if (!view.ok) throw new Error(view.error.message);
     const wt = view.value.worktrees[0];
     expect(wt?.state).toBe('ready');
-    expect(wt?.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify']);
+    expect(wt?.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap']);
     expect(wt?.sandbox?.ref.name).toBe('hb-shop-app');
     expect(wt?.sandbox?.isolation?.ok).toBe(true);
     expect(wt?.sandbox?.isolation?.hostMounts).toEqual(['/workspace']);

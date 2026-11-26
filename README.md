@@ -2,7 +2,7 @@
 
 HostBridge runs AI coding agents inside isolated VMs next to your project folders, and will let them run only the host commands you approve over MCP. The full design is in [docs/design.md](docs/design.md).
 
-**Status: phase 0 (foundation).** Add a project folder; HostBridge creates an isolated OrbStack machine that mounts only that folder at `/workspace`, and proves it with an isolation probe. MCP, palettes and approvals come in phase 1.
+**Status: phase 1 (mounted MVP).** Add a project folder; HostBridge creates an isolated OrbStack machine that mounts only that folder at `/workspace`, proves it, installs Claude Code, and connects it to a `hostbridge` MCP server. Claude can then run the host commands you allow (palettes), with approvals and an audit log.
 
 ## Requirements
 
@@ -17,15 +17,33 @@ pnpm build        # builds the web UI into apps/web/dist
 pnpm dev          # daemon on http://127.0.0.1:7420, restarts on change
 ```
 
-Open http://127.0.0.1:7420, choose a folder and add the project. The worktree goes `creating → ready` once the sandbox `hb-<name>` is up and the probe has passed. Open a shell in it with `orb -m hb-<name> -w /workspace`.
+Open http://127.0.0.1:7420, choose a folder and add the project. The sandbox `hb-<name>` is created, proven isolated, and bootstrapped (Node, Claude Code, the HostBridge guest agent); the first time this takes a few minutes. Then:
+
+1. On the project page, install a palette (★ marks the ones that fit the detected stack). `diagnostics` is a harmless one to start with.
+2. Start Claude in the sandbox: `orb -m hb-<name> -w /workspace claude` (copy it from the project page). Log in once per sandbox.
+3. Ask Claude to use HostBridge, for example "list the host commands you can run". Commands set to *ask* show up at the top of the web UI until you run or deny them.
+
+Every run is in the project's audit log. If `.hostbridge/project.json` changes on disk (git pull, or the agent), the project page asks you to review it; until then the accepted version stays in force.
 
 For UI work, run `pnpm dev:web` as well and open the Vite URL. It proxies `/api` to the daemon using the token from `~/.hostbridge/daemon.json`.
 
-Without OrbStack (for example inside a Linux VM), start the daemon with an in-memory fake provider: `HB_PROVIDER=fake pnpm dev`.
+Without OrbStack (for example inside a Linux VM), start the daemon with a fake provider: `HB_PROVIDER=fake pnpm dev`. Its "sandboxes" run the relay locally; the daemon prints the socket to use with `HB_SOCKET=… node packages/guest/guest.js call list_commands`.
 
-## Phase 0 "done when" check
+## "Done when" checks
 
-On the Mac:
+Phase 1, with the daemon running (`pnpm dev`):
+
+```sh
+pnpm phase1:check              # adds a throwaway project, calls run_command from inside the sandbox, cleans up
+pnpm phase1:check --claude     # also asks Claude itself (needs a logged-in claude in the sandbox, use with --keep)
+pnpm phase1:check --keep       # keep it, then try: orb -m hb-phase1-… -w /workspace claude
+```
+
+It passes when an MCP call made inside the sandbox returns the Mac's `uname` (Darwin) and the run is in the audit log.
+
+Phase 0
+
+(isolation only), on the Mac:
 
 ```sh
 pnpm phase0:check              # throwaway folder in your home, removed afterwards
@@ -44,9 +62,11 @@ The check runs the real *add project* use case against OrbStack and prints each 
 | `packages/providers/orbstack` | `SandboxProvider` on `orbctl`; creates `--isolated` machines |
 | `packages/providers/fake` | In-memory provider for tests and `HB_PROVIDER=fake` |
 | `packages/providers/contract` | Contract suite every provider must pass |
-| `apps/daemon` | Composition root, Fastify REST + SSE, SQLite (Drizzle + `node:sqlite`), process runner |
+| `packages/palettes` | Built-in starter palettes (diagnostics, git-host, docker-compose, ios-dev, android-dev, browser-open) |
+| `packages/guest` | `guest.js`, copied into each sandbox: the relay and the stdio MCP server Claude starts |
+| `apps/daemon` | Composition root, REST + SSE, MCP server and relay supervisor, SQLite (Drizzle + `node:sqlite`), process runner |
 | `apps/web` | React UI (Vite, TanStack Query) |
-| `scripts/phase0-check.ts` | End-to-end check against real OrbStack |
+| `scripts/phase0-check.ts`, `scripts/phase1-check.ts` | End-to-end checks against real OrbStack |
 
 ## Commands
 
@@ -70,6 +90,8 @@ All settings are environment variables read by the daemon.
 | `HB_ORBCTL` | auto-detected | Path to `orbctl` |
 | `HB_IMAGE` | `ubuntu` | OrbStack image for new sandboxes |
 | `HB_ISOLATE_NETWORK` | `1` | `0` lets sandboxes reach other OrbStack machines |
+| `HB_COMMAND_PATH` | Homebrew + system paths | `PATH` for host commands (launchd gives the daemon a minimal one) |
+| `HB_APPROVAL_TIMEOUT_SEC` | `600` | How long a command waits for approval |
 | `HB_LOG` | file | `stdout` logs to the terminal instead of `~/.hostbridge/logs/daemon.log` |
 
 ## Security notes
@@ -77,4 +99,8 @@ All settings are environment variables read by the daemon.
 - The daemon listens only on 127.0.0.1. It rejects foreign `Host` headers (DNS rebinding) and foreign `Origin` headers. `/api` needs the session token from `daemon.json` (mode 0600) or the `SameSite=Strict` cookie the UI page sets.
 - Projects cannot be `/`, your home folder or anything containing it, system folders, `~/Library`, or hidden folders in your home.
 - A sandbox that fails the isolation probe is stopped and its worktree marked `failed`. HostBridge never takes over an existing machine it has no record of.
+- The agent reaches the host only through the relay the daemon starts in its sandbox. The channel itself identifies the project; there are no tokens to steal.
+- Host commands are argv templates, never shell strings. Arguments are validated against each param's enum, pattern or type; path arguments must resolve inside the project.
+- `.hostbridge/project.json` is only a proposal until you accept it, because the agent can write it.
+- Commands that build or run project code (Xcode builds, `docker compose up`) run code the agent may have written, on your Mac. Keep those on *ask*.
 - OrbStack isolated machines share one Linux kernel; this is not a boundary against kernel exploits.

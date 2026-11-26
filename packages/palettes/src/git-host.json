@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "git-host",
+  "name": "Git with host credentials",
+  "version": "1.0.0",
+  "description": "Push and fetch with the host's git credentials. Hooks in the project are disabled, because the agent can write them.",
+  "commands": [
+    {
+      "id": "git_push",
+      "description": "Push a branch to a remote using the host's credentials",
+      "exec": ["git", "-c", "core.hooksPath=/dev/null", "push", "{{remote}}", "{{branch}}"],
+      "params": {
+        "remote": { "type": "string", "pattern": "[A-Za-z0-9._-]{1,64}", "default": "origin" },
+        "branch": { "type": "string", "pattern": "[A-Za-z0-9._/-]{1,200}", "description": "Local branch to push" }
+      },
+      "env": ["SSH_AUTH_SOCK"],
+      "timeoutSec": 300,
+      "approval": "ask"
+    },
+    {
+      "id": "git_fetch",
+      "description": "Fetch from a remote using the host's credentials",
+      "exec": ["git", "-c", "core.hooksPath=/dev/null", "fetch", "{{remote}}"],
+      "params": {
+        "remote": { "type": "string", "pattern": "[A-Za-z0-9._-]{1,64}", "default": "origin" }
+      },
+      "env": ["SSH_AUTH_SOCK"],
+      "timeoutSec": 300,
+      "approval": "auto"
+    }
+  ]
+}

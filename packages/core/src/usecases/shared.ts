@@ -4,6 +4,7 @@ import type { ProjectView, WorktreeView } from '../domain/views';
 import { canTransition, type Worktree, type WorktreeState } from '../domain/worktree';
 import { SandboxProviderError } from '../ports/sandbox-provider';
 import type { CoreDeps } from './deps';
+import { driftOf } from './project-config';
 
 export async function transition(
   deps: CoreDeps,
@@ -40,7 +41,8 @@ export async function buildProjectView(deps: CoreDeps, project: Project): Promis
     worktrees.map(async (wt) => ({ ...wt, sandbox: await deps.sandboxes.getByWorktree(wt.id) })),
   );
   views.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.hostPath.localeCompare(b.hostPath));
-  return { ...project, worktrees: views };
+  const disk = await deps.configStore.read(project.hostPath);
+  return { ...project, worktrees: views, configDrift: driftOf(project, disk) };
 }
 
 export function sandboxName(project: Project, worktree: Worktree): string {

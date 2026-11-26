@@ -1,14 +1,33 @@
 import type { EventBus } from '../events/bus';
-import type { FolderPicker, HostFolderInspector } from '../ports/host-folder';
-import type { ProjectRepository, SandboxRepository, WorktreeRepository } from '../ports/repositories';
+import type { FolderPicker, HostFolderInspector, ProjectConfigStore } from '../ports/host-folder';
+import type {
+  ApprovalRepository,
+  CommandRunRepository,
+  PaletteRepository,
+  ProjectRepository,
+  SandboxRepository,
+  WorktreeRepository,
+} from '../ports/repositories';
 import type { SandboxProvider } from '../ports/sandbox-provider';
-import type { BackgroundTasks, Clock, IdGenerator } from '../ports/system';
+import type { ProcessRunner } from '../ports/process-runner';
+import type { BackgroundTasks, Clock, IdGenerator, Timers } from '../ports/system';
 
 export interface CoreSettings {
   /** Provider image for new sandboxes, e.g. `ubuntu`. */
   sandboxImage: string;
   /** Block other sandboxes and host IPs (internet stays reachable). */
   isolateNetwork: boolean;
+  /** Source of packages/guest/guest.js, installed into every sandbox. null skips the bootstrap. */
+  guestAgent: string | null;
+  /** How long a command waits for the user's approval. */
+  approvalTimeoutMs: number;
+  host: {
+    os: string;
+    /** PATH for host commands (launchd gives the daemon a minimal one). */
+    path: string;
+    /** Snapshot of the daemon's environment; commands get only allowlisted names. */
+    env: Record<string, string | undefined>;
+  };
 }
 
 export interface CoreDeps {
@@ -17,6 +36,13 @@ export interface CoreDeps {
   sandboxes: SandboxRepository;
   provider: SandboxProvider;
   folders: HostFolderInspector;
+  configStore: ProjectConfigStore;
+  palettes: PaletteRepository;
+  runs: CommandRunRepository;
+  approvals: ApprovalRepository;
+  /** Runs approved commands on the host. */
+  runner: ProcessRunner;
+  timers: Timers;
   folderPicker?: FolderPicker;
   events: EventBus;
   clock: Clock;

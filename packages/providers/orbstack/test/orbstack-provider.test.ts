@@ -4,6 +4,19 @@ import { OrbStackProvider, parseOrbList } from '../src';
 
 type Reply = Partial<ProcessRunResult> | ((argv: readonly string[]) => Partial<ProcessRunResult>);
 
+function scriptedWithStdin() {
+  const calls: string[][] = [];
+  const stdins: (string | undefined)[] = [];
+  const runner: ProcessRunner = {
+    async run(argv, opts) {
+      calls.push([...argv]);
+      stdins.push(opts?.stdin);
+      return { exitCode: 0, stdout: '', stderr: '', timedOut: false, truncated: false };
+    },
+  };
+  return { runner, calls, stdins };
+}
+
 /** Scripted runner: answers by the orbctl subcommand, records every argv. */
 function scripted(replies: Record<string, Reply | Reply[]>) {
   const calls: string[][] = [];
@@ -101,6 +114,35 @@ describe('OrbStackProvider', () => {
       '/workspace',
       'echo',
       'a b; rm -rf /',
+    ]);
+  });
+
+  it('passes stdin through exec and spawns long-running processes via orbctl run', async () => {
+    const { runner, calls, stdins } = scriptedWithStdin();
+    const spawned: string[][] = [];
+    const provider = new OrbStackProvider(runner, {
+      spawner: {
+        spawn: (argv) => {
+          spawned.push([...argv]);
+          return { writeLine: () => true, onLine: () => {}, onStderr: () => {}, onExit: () => {}, kill: () => {} };
+        },
+      },
+    });
+    const ref = { providerId: 'orbstack', id: 'ID1', name: 'hb-x' };
+    await provider.exec(ref, ['/bin/sh', '-c', 'cat > f'], { user: 'root', stdin: 'data' });
+    provider.spawn(ref, ['/opt/hostbridge/node/bin/node', '/opt/hostbridge/guest.js', 'relay'], { user: 'dev' });
+    expect(calls[0]?.slice(0, 6)).toEqual(['orbctl', 'run', '--machine', 'ID1', '--user', 'root']);
+    expect(stdins[0]).toBe('data');
+    expect(spawned[0]).toEqual([
+      'orbctl',
+      'run',
+      '--machine',
+      'ID1',
+      '--user',
+      'dev',
+      '/opt/hostbridge/node/bin/node',
+      '/opt/hostbridge/guest.js',
+      'relay',
     ]);
   });
 

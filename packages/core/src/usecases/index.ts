@@ -1,4 +1,8 @@
 import { addProject } from './add-project';
+import { agentChannelUseCases } from './agent-channel';
+import { commandUseCases } from './commands';
+import { paletteUseCases } from './palettes';
+import { projectConfigUseCases } from './project-config';
 import type { CoreDeps } from './deps';
 import { getProject, listProjects, pickFolder, providerInfo } from './queries';
 import { recoverInterrupted } from './recover-interrupted';
@@ -18,6 +22,10 @@ export function createUseCases(deps: CoreDeps) {
     recoverInterrupted: recoverInterrupted(deps),
     providerInfo: providerInfo(deps),
     pickFolder: pickFolder(deps),
+    ...commandUseCases(deps),
+    ...agentChannelUseCases(deps),
+    ...paletteUseCases(deps),
+    ...projectConfigUseCases(deps),
   };
 }
 

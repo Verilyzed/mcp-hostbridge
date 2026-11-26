@@ -1,6 +1,8 @@
 import {
   type ExecOpts,
   type ExecResult,
+  type LineProcess,
+  type ProcessSpawner,
   type ProcessRunner,
   type ProcessRunResult,
   type SandboxCapabilities,
@@ -18,6 +20,8 @@ export interface OrbStackOptions {
   orbctl?: string;
   /** Minimal environment for orbctl; it needs HOME to find its socket. */
   env?: Record<string, string>;
+  /** Needed for `spawn` (the long-running relay). */
+  spawner?: ProcessSpawner;
 }
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -34,6 +38,7 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
   readonly id = 'orbstack';
   readonly #orbctl: string;
   readonly #env: Record<string, string> | undefined;
+  readonly #spawner: ProcessSpawner | undefined;
 
   constructor(
     private readonly runner: ProcessRunner,
@@ -41,6 +46,7 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
   ) {
     this.#orbctl = options.orbctl ?? 'orbctl';
     this.#env = options.env;
+    this.#spawner = options.spawner;
   }
 
   capabilities(): SandboxCapabilities {
@@ -118,9 +124,19 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
         ...argv,
       ],
       opts.timeoutMs ?? 60_000,
+      opts.stdin,
     );
     if (r.timedOut) throw new SandboxProviderError(`Command timed out in ${ref.name}`);
     return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+  }
+
+  spawn(ref: SandboxRef, argv: readonly string[], opts: { user?: string } = {}): LineProcess {
+    if (!this.#spawner) throw new SandboxProviderError('OrbStackProvider was created without a process spawner');
+    if (argv.length === 0) throw new SandboxProviderError('spawn needs a program');
+    return this.#spawner.spawn(
+      [this.#orbctl, 'run', '--machine', ref.id, ...(opts.user ? ['--user', opts.user] : []), ...argv],
+      this.#env ? { env: this.#env } : {},
+    );
   }
 
   async status(ref: SandboxRef): Promise<SandboxStatus> {
@@ -161,9 +177,10 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
     return r;
   }
 
-  #run(args: string[], timeoutMs: number): Promise<ProcessRunResult> {
+  #run(args: string[], timeoutMs: number, stdin?: string): Promise<ProcessRunResult> {
     return this.runner.run([this.#orbctl, ...args], {
       timeoutMs,
+      ...(stdin !== undefined ? { stdin } : {}),
       maxOutputBytes: 4 * 1024 * 1024,
       ...(this.#env ? { env: this.#env } : {}),
     });

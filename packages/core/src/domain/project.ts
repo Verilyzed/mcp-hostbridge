@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ProjectConfig } from './project-config';
+import { StackInfo } from './stack';
 
 export const ProjectMode = z.enum(['mounted', 'isolated']);
 export type ProjectMode = z.infer<typeof ProjectMode>;
@@ -11,6 +13,11 @@ export const Project = z.object({
   /** Canonical (realpath) absolute host folder. */
   hostPath: z.string(),
   mode: ProjectMode,
+  stack: StackInfo,
+  /** The accepted `.hostbridge/project.json`; the only configuration the daemon uses. */
+  config: ProjectConfig,
+  /** Hash of the file text the user accepted; null while no file exists. */
+  configHash: z.string().nullable(),
   createdAt: z.string(),
 });
 export type Project = z.infer<typeof Project>;

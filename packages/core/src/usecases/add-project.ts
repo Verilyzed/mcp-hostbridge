@@ -2,6 +2,8 @@ import { errors, type DomainError } from '../domain/errors';
 import { AddProjectInput, type Project, slugify } from '../domain/project';
 import { err, ok, type Result } from '../domain/result';
 import type { ProjectView } from '../domain/views';
+import { emptyProjectConfig } from '../domain/project-config';
+import { detectStack } from '../domain/stack';
 import type { Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { folderRejection, isInside } from './folder-rules';
@@ -47,6 +49,10 @@ export function addProject(deps: CoreDeps) {
       slug,
       hostPath,
       mode: 'mounted',
+      stack: detectStack(await deps.folders.listEntries(hostPath)),
+      // An existing .hostbridge/project.json is not trusted until the user reviews it.
+      config: emptyProjectConfig(),
+      configHash: null,
       createdAt: now,
     };
     const worktree: Worktree = {

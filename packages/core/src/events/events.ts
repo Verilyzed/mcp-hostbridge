@@ -1,3 +1,4 @@
+import type { ApprovalRequest, CommandRun } from '../domain/audit';
 import type { IsolationReport } from '../domain/sandbox';
 import type { WorktreeState } from '../domain/worktree';
 
@@ -21,6 +22,20 @@ export type DomainEvent =
       worktreeId: string;
       sandboxName: string;
       report: IsolationReport;
+    }
+  | { type: 'ProjectConfigChanged'; at: string; projectId: string }
+  | { type: 'PaletteLibraryChanged'; at: string; paletteId: string }
+  | { type: 'ApprovalRequested'; at: string; projectId: string; approval: ApprovalRequest }
+  | { type: 'ApprovalDecided'; at: string; projectId: string; approval: ApprovalRequest }
+  | { type: 'CommandRunStarted'; at: string; projectId: string; runId: string; commandId: string }
+  | {
+      type: 'CommandRunFinished';
+      at: string;
+      projectId: string;
+      runId: string;
+      commandId: string;
+      status: CommandRun['status'];
+      exitCode: number | null;
     };
 
 export type DomainEventType = DomainEvent['type'];

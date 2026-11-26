@@ -4,7 +4,12 @@ export interface Clock {
 
 export interface IdGenerator {
   /** Returns a new unique id with the given prefix, e.g. `prj_…`. */
-  next(prefix: 'prj' | 'wt' | 'sbx'): string;
+  next(prefix: 'prj' | 'wt' | 'sbx' | 'run' | 'apr'): string;
+}
+
+export interface Timers {
+  /** Calls fn after ms; returns a cancel function. */
+  after(ms: number, fn: () => void): () => void;
 }
 
 /** Runs long operations after the request that started them has returned. */

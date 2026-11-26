@@ -6,6 +6,7 @@ import type {
   SandboxSpec,
   SandboxStatus,
 } from '../domain/sandbox';
+import type { LineProcess } from './process-runner';
 
 /**
  * A backend that creates, starts, stops and mounts sandboxes (VMs or containers).
@@ -22,6 +23,8 @@ export interface SandboxProvider {
   /** Idempotent: removing a missing sandbox succeeds. */
   remove(ref: SandboxRef): Promise<void>;
   exec(ref: SandboxRef, argv: readonly string[], opts?: ExecOpts): Promise<ExecResult>;
+  /** Starts a long-running process in the sandbox whose stdio stays connected to the host. */
+  spawn(ref: SandboxRef, argv: readonly string[], opts?: { user?: string }): LineProcess;
   status(ref: SandboxRef): Promise<SandboxStatus>;
   /** All sandboxes this provider knows, for reconciliation and idempotent create. */
   list(): Promise<SandboxRef[]>;

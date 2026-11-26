@@ -63,6 +63,17 @@ export function sandboxProviderContract(label: string, setup: () => Promise<Cont
       expect(report.hostMounts).toEqual([WORKSPACE_GUEST_PATH]);
     });
 
+    it('keeps a spawned process connected over stdio', async () => {
+      if (!ref) throw new Error('no sandbox');
+      const child = target.provider.spawn(ref, ['cat']);
+      const echoed = new Promise<string>((resolve) => child.onLine(resolve));
+      child.writeLine('{"hello":"sandbox"}');
+      expect(await echoed).toBe('{"hello":"sandbox"}');
+      const exited = new Promise<number | null>((resolve) => child.onExit(resolve));
+      child.kill();
+      await exited;
+    });
+
     it('stops', async () => {
       if (!ref) throw new Error('no sandbox');
       await target.provider.stop(ref);

@@ -1,18 +1,38 @@
 #!/usr/bin/env -S npx tsx
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { API_VERSION, type CoreDeps, createUseCases, InProcessEventBus, type SandboxProvider } from '@hostbridge/core';
+import {
+  API_VERSION,
+  type CoreDeps,
+  createUseCases,
+  GUEST_NODE,
+  GUEST_SCRIPT,
+  InProcessEventBus,
+  type SandboxProvider,
+} from '@hostbridge/core';
+import { builtinPalettes } from '@hostbridge/palettes';
 import { FakeSandboxProvider } from '@hostbridge/provider-fake';
 import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import pino from 'pino';
-import { MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
-import { baseEnv, NodeProcessRunner } from './adapters/process-runner';
+import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
+import { notifyApprovals } from './adapters/notifier';
+import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
 import { openDatabase } from './adapters/sqlite/db';
-import { SqliteProjects, SqliteSandboxes, SqliteWorktrees } from './adapters/sqlite/repositories';
-import { LoggedTasks, randomIds, systemClock } from './adapters/system';
+import {
+  SqliteApprovals,
+  SqlitePalettes,
+  SqliteProjects,
+  SqliteRuns,
+  SqliteSandboxes,
+  SqliteWorktrees,
+} from './adapters/sqlite/repositories';
+import { LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
 import { loadConfig } from './config';
 import { buildApp } from './http/app';
+import { RelaySupervisor } from './mcp/relay-supervisor';
 
 /**
  * Composition root: the only place that wires concrete adapters to ports.
@@ -27,10 +47,22 @@ async function main() {
   );
 
   const runner = new NodeProcessRunner();
+  const spawner = new NodeProcessSpawner();
+  const guestPath = createRequire(import.meta.url).resolve('@hostbridge/guest/guest.js');
+  const guestAgent = readFileSync(guestPath, 'utf8');
+  // Dev-mode socket for the local relay; Unix socket paths must stay short.
+  const fakeSocket = [join(config.home, 'fake-mcp.sock'), join(tmpdir(), `hb-fake-${config.port}.sock`)].find(
+    (p) => Buffer.byteLength(p) <= 100,
+  ) ?? `/tmp/hb-fake-${config.port}.sock`;
   const provider: SandboxProvider =
     config.provider === 'fake'
-      ? new FakeSandboxProvider()
-      : new OrbStackProvider(runner, { orbctl: config.orbctl, env: baseEnv() });
+      ? // Dev mode: the "sandbox" relay runs locally (see the socket path printed at start).
+        new FakeSandboxProvider({
+          spawner,
+          mapSpawnArgv: (argv) => argv.map((a) => (a === GUEST_NODE ? process.execPath : a === GUEST_SCRIPT ? guestPath : a)),
+          spawnEnv: { ...baseEnv(), HB_SOCKET: fakeSocket },
+        })
+      : new OrbStackProvider(runner, { orbctl: config.orbctl, env: baseEnv(), spawner });
 
   const { db, close } = await openDatabase(
     config.provider === 'fake' ? join(config.home, 'hostbridge-fake.db') : join(config.home, 'hostbridge.db'),
@@ -43,19 +75,35 @@ async function main() {
     projects: new SqliteProjects(db),
     worktrees: new SqliteWorktrees(db),
     sandboxes: new SqliteSandboxes(db),
+    palettes: new SqlitePalettes(db),
+    runs: new SqliteRuns(db),
+    approvals: new SqliteApprovals(db),
     provider,
     folders: new NodeFolderInspector(),
+    configStore: new FileProjectConfigStore(),
+    runner,
+    timers: realTimers,
     ...(process.platform === 'darwin' ? { folderPicker: new MacFolderPicker(runner) } : {}),
     events,
     clock: systemClock,
     ids: randomIds,
     tasks,
-    settings: { sandboxImage: config.sandboxImage, isolateNetwork: config.isolateNetwork },
+    settings: {
+      sandboxImage: config.sandboxImage,
+      isolateNetwork: config.isolateNetwork,
+      guestAgent,
+      approvalTimeoutMs: config.approvalTimeoutMs,
+      host: { os: process.platform, path: config.commandPath, env: { ...process.env } },
+    },
   };
   const useCases = createUseCases(deps);
 
   const recovered = await useCases.recoverInterrupted();
   if (recovered) logger.warn({ recovered }, 'marked interrupted worktrees as failed');
+  const expired = await useCases.expireStale();
+  if (expired) logger.warn({ expired }, 'expired approvals left from the last run');
+  for (const problem of await useCases.seedBuiltins(builtinPalettes)) logger.error({ problem }, 'invalid built-in palette');
+  const supervisor = new RelaySupervisor(useCases, events, logger);
 
   const sessionToken = randomBytes(32).toString('hex');
   const port = config.port;
@@ -64,6 +112,7 @@ async function main() {
     events,
     logger,
     webRoot: config.webRoot,
+    channels: () => supervisor.statuses(),
     security: {
       sessionToken,
       allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`],
@@ -72,6 +121,8 @@ async function main() {
   });
 
   await app.listen({ host: '127.0.0.1', port });
+  await supervisor.start();
+  if (process.platform === 'darwin') notifyApprovals(events, runner, `http://127.0.0.1:${port}`);
 
   // Discovery file for the CLI and VS Code extension.
   const discovery = join(config.home, 'daemon.json');
@@ -82,9 +133,13 @@ async function main() {
   );
   logger.info({ port, provider: provider.id, home: config.home }, 'daemon started');
   console.log(`HostBridge daemon on http://127.0.0.1:${port} (provider: ${provider.id})`);
+  if (config.provider === 'fake') {
+    console.log(`Fake sandboxes: talk to the agent link with HB_SOCKET=${fakeSocket} node packages/guest/guest.js call list_commands`);
+  }
 
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'shutting down');
+    supervisor.stop();
     await app.close();
     await tasks.drain();
     rmSync(discovery, { force: true });

@@ -1,6 +1,15 @@
 import {
+  ApprovalRequest,
+  type ApprovalRepository,
+  CommandRun,
+  type CommandRunRepository,
   IsolationReport,
+  Palette,
+  type PaletteRepository,
   type Project,
+  ProjectConfig,
+  StackInfo,
+  type StoredPalette,
   type ProjectRepository,
   ProvisionStep,
   type Sandbox,
@@ -8,20 +17,31 @@ import {
   type Worktree,
   type WorktreeRepository,
 } from '@hostbridge/core';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Db } from './db';
-import { projects, sandboxes, worktrees } from './schema';
+import { approvals, commandRuns, palettes, projects, sandboxes, worktrees } from './schema';
+
+type ProjectRow = typeof projects.$inferSelect;
+const emptyStack: StackInfo = { stacks: [], suggestedPalettes: [], aptPackages: [] };
+const toProject = (row: ProjectRow): Project => ({
+  ...row,
+  stack: StackInfo.catch(emptyStack).parse(row.stack),
+  // A corrupt stored config falls back to "nothing installed": fail closed.
+  config: ProjectConfig.catch(ProjectConfig.parse({})).parse(row.config),
+});
 
 export class SqliteProjects implements ProjectRepository {
   constructor(private readonly db: Db) {}
   async list(): Promise<Project[]> {
-    return this.db.select().from(projects);
+    return (await this.db.select().from(projects)).map(toProject);
   }
   async get(id: string) {
-    return (await this.db.select().from(projects).where(eq(projects.id, id)))[0] ?? null;
+    const row = (await this.db.select().from(projects).where(eq(projects.id, id)))[0];
+    return row ? toProject(row) : null;
   }
   async findBySlug(slug: string) {
-    return (await this.db.select().from(projects).where(eq(projects.slug, slug)))[0] ?? null;
+    const row = (await this.db.select().from(projects).where(eq(projects.slug, slug)))[0];
+    return row ? toProject(row) : null;
   }
   async save(project: Project) {
     await this.db.insert(projects).values(project).onConflictDoUpdate({ target: projects.id, set: project });
@@ -63,6 +83,7 @@ const toSandbox = (row: SandboxRow): Sandbox => ({
   worktreeId: row.worktreeId,
   ref: { providerId: row.providerId, id: row.providerRef, name: row.name },
   guestPath: row.guestPath,
+  guestUser: row.guestUser,
   isolation: row.isolation == null ? null : IsolationReport.nullable().catch(null).parse(row.isolation),
   createdAt: row.createdAt,
 });
@@ -81,6 +102,7 @@ export class SqliteSandboxes implements SandboxRepository {
       providerRef: sandbox.ref.id,
       name: sandbox.ref.name,
       guestPath: sandbox.guestPath,
+      guestUser: sandbox.guestUser,
       isolation: sandbox.isolation,
       createdAt: sandbox.createdAt,
     };
@@ -88,5 +110,72 @@ export class SqliteSandboxes implements SandboxRepository {
   }
   async delete(id: string) {
     await this.db.delete(sandboxes).where(eq(sandboxes.id, id));
+  }
+}
+
+export class SqlitePalettes implements PaletteRepository {
+  constructor(private readonly db: Db) {}
+  #to(row: typeof palettes.$inferSelect): StoredPalette | null {
+    const parsed = Palette.safeParse(row.palette);
+    return parsed.success ? { palette: parsed.data, source: row.source, importedAt: row.importedAt } : null;
+  }
+  async list() {
+    return (await this.db.select().from(palettes)).map((r) => this.#to(r)).filter((p): p is StoredPalette => p !== null);
+  }
+  async get(id: string, version: string) {
+    const row = (await this.db.select().from(palettes).where(and(eq(palettes.id, id), eq(palettes.version, version))))[0];
+    return row ? this.#to(row) : null;
+  }
+  async save(entry: StoredPalette) {
+    const row = {
+      id: entry.palette.id,
+      version: entry.palette.version,
+      palette: entry.palette,
+      source: entry.source,
+      importedAt: entry.importedAt,
+    };
+    await this.db.insert(palettes).values(row).onConflictDoUpdate({ target: [palettes.id, palettes.version], set: row });
+  }
+  async delete(id: string, version: string) {
+    await this.db.delete(palettes).where(and(eq(palettes.id, id), eq(palettes.version, version)));
+  }
+}
+
+export class SqliteRuns implements CommandRunRepository {
+  constructor(private readonly db: Db) {}
+  async save(run: CommandRun) {
+    await this.db.insert(commandRuns).values(run).onConflictDoUpdate({ target: commandRuns.id, set: run });
+  }
+  async get(id: string) {
+    const row = (await this.db.select().from(commandRuns).where(eq(commandRuns.id, id)))[0];
+    return row ? CommandRun.parse(row) : null;
+  }
+  async listByProject(projectId: string, limit: number) {
+    const rows = await this.db
+      .select()
+      .from(commandRuns)
+      .where(eq(commandRuns.projectId, projectId))
+      .orderBy(desc(commandRuns.startedAt))
+      .limit(limit);
+    return rows.map((r) => CommandRun.parse(r));
+  }
+  async listByStatus(statuses: readonly CommandRun['status'][]) {
+    const rows = await this.db.select().from(commandRuns).where(inArray(commandRuns.status, [...statuses]));
+    return rows.map((r) => CommandRun.parse(r));
+  }
+}
+
+export class SqliteApprovals implements ApprovalRepository {
+  constructor(private readonly db: Db) {}
+  async save(request: ApprovalRequest) {
+    await this.db.insert(approvals).values(request).onConflictDoUpdate({ target: approvals.id, set: request });
+  }
+  async get(id: string) {
+    const row = (await this.db.select().from(approvals).where(eq(approvals.id, id)))[0];
+    return row ? ApprovalRequest.parse(row) : null;
+  }
+  async listPending() {
+    const rows = await this.db.select().from(approvals).where(eq(approvals.status, 'pending'));
+    return rows.map((r) => ApprovalRequest.parse(r));
   }
 }

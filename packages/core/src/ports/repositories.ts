@@ -1,3 +1,5 @@
+import type { ApprovalRequest, CommandRun } from '../domain/audit';
+import type { Palette } from '../domain/palette';
 import type { Project } from '../domain/project';
 import type { Sandbox } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
@@ -22,4 +24,31 @@ export interface SandboxRepository {
   getByWorktree(worktreeId: string): Promise<Sandbox | null>;
   save(sandbox: Sandbox): Promise<void>;
   delete(id: string): Promise<void>;
+}
+
+export interface StoredPalette {
+  palette: Palette;
+  /** builtin, file, url or clipboard. */
+  source: string;
+  importedAt: string;
+}
+
+export interface PaletteRepository {
+  list(): Promise<StoredPalette[]>;
+  get(id: string, version: string): Promise<StoredPalette | null>;
+  save(entry: StoredPalette): Promise<void>;
+  delete(id: string, version: string): Promise<void>;
+}
+
+export interface CommandRunRepository {
+  save(run: CommandRun): Promise<void>;
+  get(id: string): Promise<CommandRun | null>;
+  listByProject(projectId: string, limit: number): Promise<CommandRun[]>;
+  listByStatus(statuses: readonly CommandRun['status'][]): Promise<CommandRun[]>;
+}
+
+export interface ApprovalRepository {
+  save(request: ApprovalRequest): Promise<void>;
+  get(id: string): Promise<ApprovalRequest | null>;
+  listPending(): Promise<ApprovalRequest[]>;
 }

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "browser-open",
+  "name": "Open in the host browser",
+  "version": "1.0.0",
+  "description": "Open a local dev server (localhost or a sandbox's .orb.local name) in the host's default browser.",
+  "requires": { "os": ["darwin"] },
+  "commands": [
+    {
+      "id": "open_url",
+      "description": "Open a local URL in the host browser",
+      "exec": ["open", "{{url}}"],
+      "params": {
+        "url": {
+          "type": "string",
+          "pattern": "https?://(localhost|127\\.0\\.0\\.1|[a-z0-9-]+(\\.[a-z0-9-]+)*\\.orb\\.local)(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@/?%-]*)?",
+          "description": "http(s) URL on localhost or *.orb.local"
+        }
+      },
+      "timeoutSec": 15,
+      "approval": "ask"
+    }
+  ]
+}

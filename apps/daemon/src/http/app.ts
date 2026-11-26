@@ -4,7 +4,9 @@ import fastifyStatic from '@fastify/static';
 import { API_VERSION, type DomainEvent, type EventBus, type UseCases } from '@hostbridge/core';
 import Fastify, { type FastifyBaseLogger } from 'fastify';
 import { sendDomainError, sendProblem } from './errors';
+import { loadPaletteInput } from './palette-source';
 import { registerSecurity, type SecurityOptions, sessionCookie } from './security';
+import type { ChannelStatus } from '../mcp/relay-supervisor';
 
 export interface AppOptions {
   useCases: UseCases;
@@ -13,6 +15,7 @@ export interface AppOptions {
   /** Built web UI (apps/web/dist); served at / when present. */
   webRoot?: string;
   logger?: FastifyBaseLogger;
+  channels?: () => ChannelStatus[];
 }
 
 /** REST + SSE adapter. Handlers only parse input, call a use case and map the result. */
@@ -20,7 +23,7 @@ export async function buildApp(opts: AppOptions) {
   const app = Fastify({
     ...(opts.logger ? { loggerInstance: opts.logger } : { logger: false }),
     genReqId: () => `req_${Math.random().toString(36).slice(2, 10)}`,
-    bodyLimit: 64 * 1024,
+    bodyLimit: 1024 * 1024,
   });
   const uc = opts.useCases;
 
@@ -70,6 +73,92 @@ export async function buildApp(opts: AppOptions) {
   app.post<{ Params: { id: string } }>('/api/worktrees/:id/verify', async (req, reply) => {
     const r = await uc.verifyIsolation(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+
+  // --- Commands, approvals, audit -----------------------------------------
+  type P = { Params: { id: string } };
+  app.get<P>('/api/projects/:id/commands', async (req, reply) => {
+    const r = await uc.listProjectCommands(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<P & { Querystring: { limit?: string } }>('/api/projects/:id/runs', async (req) =>
+    uc.listRuns(req.params.id, Number(req.query.limit ?? 100) || 100),
+  );
+  app.get('/api/approvals', async () => uc.listPendingApprovals());
+  app.post<P>('/api/approvals/:id', async (req, reply) => {
+    const body = (req.body ?? {}) as { approve?: unknown; reason?: unknown };
+    if (typeof body.approve !== 'boolean') return sendProblem(reply, 400, 'InvalidArguments', '"approve" must be true or false');
+    const r = await uc.decideApproval(req.params.id, body.approve, typeof body.reason === 'string' ? body.reason : null);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get('/api/channels', async () => opts.channels?.() ?? []);
+
+  // --- Project configuration (.hostbridge/project.json) ---------------------
+  app.get<P>('/api/projects/:id/config', async (req, reply) => {
+    const r = await uc.reviewConfig(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/config/accept', async (req, reply) => {
+    const hash = (req.body as { hash?: unknown } | undefined)?.hash;
+    const r = await uc.acceptDiskConfig(req.params.id, typeof hash === 'string' ? hash : null);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/config/revert', async (req, reply) => {
+    const r = await uc.revertDiskConfig(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/palettes', async (req, reply) => {
+    const b = (req.body ?? {}) as { id?: unknown; version?: unknown };
+    if (typeof b.id !== 'string' || typeof b.version !== 'string') {
+      return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
+    }
+    const r = await uc.installPalette(req.params.id, { id: b.id, version: b.version });
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.delete<{ Params: { id: string; paletteId: string } }>('/api/projects/:id/palettes/:paletteId', async (req, reply) => {
+    const r = await uc.uninstallPalette(req.params.id, req.params.paletteId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.put<{ Params: { id: string; commandId: string } }>('/api/projects/:id/overrides/:commandId', async (req, reply) => {
+    const r = await uc.setCommandOverride(req.params.id, req.params.commandId, (req.body as never) ?? null);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.put<P>('/api/projects/:id/mcp', async (req, reply) => {
+    const commandTools = (req.body as { commandTools?: unknown } | undefined)?.commandTools;
+    if (typeof commandTools !== 'boolean') return sendProblem(reply, 400, 'InvalidArguments', '"commandTools" must be a boolean');
+    const r = await uc.setMcpOptions(req.params.id, { commandTools });
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<P>('/api/projects/:id/export', async (req, reply) => {
+    const r = await uc.exportProjectCommands(req.params.id);
+    if (!r.ok) return sendDomainError(reply, r.error);
+    return reply.header('content-disposition', `attachment; filename="${r.value.id}.hbpalette.json"`).send(r.value);
+  });
+
+  // --- Palette library -----------------------------------------------------
+  app.get('/api/palettes', async () => uc.listPalettes());
+  app.post('/api/palettes/preview', async (req, reply) => {
+    const input = await loadPaletteInput(req.body);
+    if ('error' in input) return sendProblem(reply, 400, 'InvalidArguments', input.error);
+    const r = await uc.previewPalette(input.raw);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post('/api/palettes/import', async (req, reply) => {
+    const input = await loadPaletteInput(req.body);
+    if ('error' in input) return sendProblem(reply, 400, 'InvalidArguments', input.error);
+    const r = await uc.importPalette(input.raw, input.source);
+    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.get<{ Params: { id: string; version: string } }>('/api/palettes/:id/:version', async (req, reply) => {
+    const r = await uc.getPalette(req.params.id, req.params.version);
+    if (!r.ok) return sendDomainError(reply, r.error);
+    return reply
+      .header('content-disposition', `attachment; filename="${r.value.palette.id}-${r.value.palette.version}.hbpalette.json"`)
+      .send(r.value.palette);
+  });
+  app.delete<{ Params: { id: string; version: string } }>('/api/palettes/:id/:version', async (req, reply) => {
+    const r = await uc.removePalette(req.params.id, req.params.version);
+    return r.ok ? reply.code(204).send() : sendDomainError(reply, r.error);
   });
 
   app.post('/api/host/pick-folder', async () => ({ path: await uc.pickFolder() }));

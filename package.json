@@ -15,7 +15,8 @@
     "test:integration": "HB_INTEGRATION=1 vitest run --project integration",
     "lint:deps": "depcruise apps packages --config .dependency-cruiser.cjs",
     "check": "pnpm typecheck && pnpm lint:deps && pnpm test && pnpm build",
-    "phase0:check": "tsx scripts/phase0-check.ts"
+    "phase0:check": "tsx scripts/phase0-check.ts",
+    "phase1:check": "tsx scripts/phase1-check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

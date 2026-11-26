@@ -14,11 +14,20 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { type CoreDeps, createUseCases, InProcessEventBus, WORKSPACE_GUEST_PATH } from '@hostbridge/core';
-import { InMemoryProjects, InMemorySandboxes, InMemoryWorktrees, ManualTasks } from '@hostbridge/core/testing';
+import {
+  FakeConfigStore,
+  InMemoryApprovals,
+  InMemoryPalettes,
+  InMemoryProjects,
+  InMemoryRuns,
+  InMemorySandboxes,
+  InMemoryWorktrees,
+  ManualTasks,
+} from '@hostbridge/core/testing';
 import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import { NodeFolderInspector } from '../apps/daemon/src/adapters/host-folder';
 import { baseEnv, NodeProcessRunner } from '../apps/daemon/src/adapters/process-runner';
-import { randomIds, systemClock } from '../apps/daemon/src/adapters/system';
+import { randomIds, realTimers, systemClock } from '../apps/daemon/src/adapters/system';
 import { loadConfig } from '../apps/daemon/src/config';
 
 const args = process.argv.slice(2);
@@ -46,13 +55,25 @@ const deps: CoreDeps = {
   projects: new InMemoryProjects(),
   worktrees: new InMemoryWorktrees(),
   sandboxes: new InMemorySandboxes(),
+  palettes: new InMemoryPalettes(),
+  runs: new InMemoryRuns(),
+  approvals: new InMemoryApprovals(),
   provider,
   folders: new NodeFolderInspector(),
+  configStore: new FakeConfigStore(),
+  runner,
+  timers: realTimers,
   events,
   clock: systemClock,
   ids: randomIds,
   tasks,
-  settings: { sandboxImage: config.sandboxImage, isolateNetwork: config.isolateNetwork },
+  settings: {
+    sandboxImage: config.sandboxImage,
+    isolateNetwork: config.isolateNetwork,
+    guestAgent: null, // isolation only; phase1:check covers the bootstrap
+    approvalTimeoutMs: 60_000,
+    host: { os: process.platform, path: config.commandPath, env: {} },
+  },
 };
 const uc = createUseCases(deps);
 

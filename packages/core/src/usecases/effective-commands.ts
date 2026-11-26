@@ -1,0 +1,75 @@
+import type { CommandSpec, ParamSpec } from '../domain/palette';
+import type { Project } from '../domain/project';
+import { type EffectiveCommand } from '../policy/command-policy';
+import type { CoreDeps } from './deps';
+
+export interface ResolvedCommands {
+  commands: EffectiveCommand[];
+  /** Installed palettes missing from the library, id clashes, … */
+  problems: string[];
+}
+
+/** The project's commands: installed palettes (accepted config only) with overrides applied. */
+export async function resolveCommands(deps: CoreDeps, project: Project): Promise<ResolvedCommands> {
+  const commands: EffectiveCommand[] = [];
+  const problems: string[] = [];
+  const taken = new Map<string, string>();
+  for (const ref of project.config.palettes) {
+    const stored = await deps.palettes.get(ref.id, ref.version);
+    if (!stored) {
+      problems.push(`Palette ${ref.id}@${ref.version} is not in the library; import it to use its commands`);
+      continue;
+    }
+    for (const spec of stored.palette.commands) {
+      const owner = taken.get(spec.id);
+      if (owner) {
+        problems.push(`Command ${spec.id} from ${ref.id} is ignored: ${owner} already provides it`);
+        continue;
+      }
+      taken.set(spec.id, ref.id);
+      const override = project.config.overrides[spec.id] ?? {};
+      commands.push({
+        spec: applyOverride(spec, override.approval, override.defaults),
+        paletteId: ref.id,
+        paletteVersion: ref.version,
+        disabled: override.disabled === true,
+        requiresOs: stored.palette.requires?.os ?? null,
+      });
+    }
+  }
+  return { commands, problems };
+}
+
+function applyOverride(
+  spec: CommandSpec,
+  approval: CommandSpec['approval'] | undefined,
+  defaults: Record<string, string | number | boolean> | undefined,
+): CommandSpec {
+  const params: Record<string, ParamSpec> = {};
+  for (const [name, p] of Object.entries(spec.params)) {
+    params[name] = defaults && name in defaults ? { ...p, default: defaults[name] } : p;
+  }
+  return { ...spec, approval: approval ?? spec.approval, params };
+}
+
+/** JSON Schema for a command's params, as shown to the agent. */
+export function paramsJsonSchema(spec: CommandSpec): Record<string, unknown> {
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  for (const [name, p] of Object.entries(spec.params)) {
+    const s: Record<string, unknown> = {};
+    if (p.description) s.description = p.description;
+    if (p.type === 'path') {
+      s.type = 'string';
+      s.description = `${p.description ? `${p.description}. ` : ''}Path inside the project, relative or under /workspace`;
+    } else s.type = p.type;
+    if (p.enum) s.enum = p.enum;
+    if (p.pattern) s.pattern = `^(?:${p.pattern})$`;
+    if (p.minimum !== undefined) s.minimum = p.minimum;
+    if (p.maximum !== undefined) s.maximum = p.maximum;
+    if (p.default !== undefined) s.default = p.default;
+    else required.push(name);
+    properties[name] = s;
+  }
+  return { type: 'object', properties, required, additionalProperties: false };
+}

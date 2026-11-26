@@ -1,8 +1,16 @@
 import { randomBytes } from 'node:crypto';
-import type { BackgroundTasks, Clock, IdGenerator } from '@hostbridge/core';
+import type { BackgroundTasks, Clock, IdGenerator, Timers } from '@hostbridge/core';
 import type { FastifyBaseLogger } from 'fastify';
 
 export const systemClock: Clock = { now: () => new Date() };
+
+export const realTimers: Timers = {
+  after(ms, fn) {
+    const t = setTimeout(fn, ms);
+    t.unref();
+    return () => clearTimeout(t);
+  },
+};
 
 export const randomIds: IdGenerator = {
   next: (prefix) => `${prefix}_${randomBytes(10).toString('hex')}`,

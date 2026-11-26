@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -7,6 +7,12 @@ export const projects = sqliteTable('projects', {
   slug: text('slug').notNull().unique(),
   hostPath: text('host_path').notNull().unique(),
   mode: text('mode', { enum: ['mounted', 'isolated'] }).notNull(),
+  stack: text('stack', { mode: 'json' })
+    .notNull()
+    .default(sql`'{"stacks":[],"suggestedPalettes":[],"aptPackages":[]}'`),
+  /** The accepted .hostbridge/project.json. */
+  config: text('config', { mode: 'json' }).notNull().default(sql`'{}'`),
+  configHash: text('config_hash'),
   createdAt: text('created_at').notNull(),
 });
 
@@ -37,6 +43,66 @@ export const sandboxes = sqliteTable('sandboxes', {
   providerRef: text('provider_ref').notNull(),
   name: text('name').notNull(),
   guestPath: text('guest_path').notNull(),
+  guestUser: text('guest_user'),
   isolation: text('isolation', { mode: 'json' }),
   createdAt: text('created_at').notNull(),
 });
+
+export const palettes = sqliteTable(
+  'palettes',
+  {
+    id: text('id').notNull(),
+    version: text('version').notNull(),
+    palette: text('palette', { mode: 'json' }).notNull(),
+    source: text('source').notNull(),
+    importedAt: text('imported_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.id, t.version] })],
+);
+
+/** Audit log. No foreign key: runs stay when their project is removed. */
+export const commandRuns = sqliteTable(
+  'command_runs',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull(),
+    worktreeId: text('worktree_id').notNull(),
+    commandId: text('command_id').notNull(),
+    paletteId: text('palette_id').notNull(),
+    paletteVersion: text('palette_version').notNull(),
+    args: text('args', { mode: 'json' }).notNull(),
+    argv: text('argv', { mode: 'json' }).notNull(),
+    cwd: text('cwd').notNull(),
+    decision: text('decision').notNull(),
+    status: text('status').notNull(),
+    exitCode: integer('exit_code'),
+    stdout: text('stdout').notNull(),
+    stderr: text('stderr').notNull(),
+    truncated: integer('truncated', { mode: 'boolean' }).notNull(),
+    error: text('error'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    durationMs: integer('duration_ms'),
+  },
+  (t) => [index('command_runs_project').on(t.projectId, t.startedAt), index('command_runs_status').on(t.status)],
+);
+
+export const approvals = sqliteTable(
+  'approvals',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id').notNull(),
+    projectId: text('project_id').notNull(),
+    worktreeId: text('worktree_id').notNull(),
+    commandId: text('command_id').notNull(),
+    description: text('description').notNull(),
+    argv: text('argv', { mode: 'json' }).notNull(),
+    cwd: text('cwd').notNull(),
+    status: text('status').notNull(),
+    reason: text('reason'),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    decidedAt: text('decided_at'),
+  },
+  (t) => [index('approvals_status').on(t.status)],
+);

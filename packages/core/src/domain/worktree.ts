@@ -4,7 +4,7 @@ import { z } from 'zod';
 export const WorktreeState = z.enum(['creating', 'ready', 'failed', 'deleting']);
 export type WorktreeState = z.infer<typeof WorktreeState>;
 
-export const ProvisionStep = z.enum(['sandbox.create', 'sandbox.start', 'sandbox.verify']);
+export const ProvisionStep = z.enum(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap']);
 export type ProvisionStep = z.infer<typeof ProvisionStep>;
 
 export const Worktree = z.object({

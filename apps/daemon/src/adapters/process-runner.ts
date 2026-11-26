@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import type { ProcessRunner, ProcessRunOptions, ProcessRunResult } from '@hostbridge/core';
+import type { LineProcess, ProcessRunner, ProcessRunOptions, ProcessRunResult, ProcessSpawner } from '@hostbridge/core';
 
 const DEFAULT_MAX = 1024 * 1024;
 
@@ -30,14 +30,18 @@ export class NodeProcessRunner implements ProcessRunner {
         cwd: opts.cwd,
         env: opts.env ?? baseEnv(),
         shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       });
+      if (opts.stdin !== undefined && child.stdin) {
+        child.stdin.on('error', () => {});
+        child.stdin.end(opts.stdin);
+      }
       const out = collector(max);
       const err = collector(max);
       let timedOut = false;
       let settled = false;
-      child.stdout.on('data', out.push);
-      child.stderr.on('data', err.push);
+      child.stdout?.on('data', out.push);
+      child.stderr?.on('data', err.push);
 
       const timer =
         opts.timeoutMs === undefined
@@ -85,4 +89,53 @@ function collector(max: number) {
     text: () => Buffer.concat(chunks).toString('utf8'),
     truncated: () => cut,
   };
+}
+
+/** Long-running child with newline-delimited stdio (no shell). */
+export class NodeProcessSpawner implements ProcessSpawner {
+  spawn(argv: readonly string[], opts: { env?: Record<string, string>; cwd?: string } = {}): LineProcess {
+    const [program, ...args] = argv;
+    if (!program) throw new Error('empty argv');
+    const child = spawn(program, args, { cwd: opts.cwd, env: opts.env ?? baseEnv(), shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    const lineHandlers: ((line: string) => void)[] = [];
+    const stderrHandlers: ((text: string) => void)[] = [];
+    const exitHandlers: ((code: number | null) => void)[] = [];
+    let exited = false;
+    let buf = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      buf += chunk;
+      let i = buf.indexOf('\n');
+      while (i >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line.trim()) for (const h of lineHandlers) h(line);
+        i = buf.indexOf('\n');
+      }
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (t: string) => {
+      for (const h of stderrHandlers) h(t);
+    });
+    child.stdin.on('error', () => {});
+    const exit = (code: number | null) => {
+      if (exited) return;
+      exited = true;
+      for (const h of exitHandlers) h(code);
+    };
+    child.on('error', () => exit(127));
+    child.on('close', (code) => exit(code));
+    return {
+      writeLine: (line) => !exited && child.stdin.writable && child.stdin.write(`${line}\n`) !== undefined,
+      onLine: (h) => void lineHandlers.push(h),
+      onStderr: (h) => void stderrHandlers.push(h),
+      onExit: (h) => {
+        if (exited) h(child.exitCode);
+        else exitHandlers.push(h);
+      },
+      kill: () => {
+        if (!exited) child.kill('SIGTERM');
+      },
+    };
+  }
 }

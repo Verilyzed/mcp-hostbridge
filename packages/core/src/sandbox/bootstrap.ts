@@ -1,0 +1,97 @@
+/**
+ * Provider-agnostic setup of a sandbox (Debian/Ubuntu images): Node for the
+ * HostBridge guest agent, Claude Code from Anthropic's signed apt repository,
+ * and the `hostbridge` MCP server registered for the default user.
+ * Every script is idempotent.
+ */
+export const BOOTSTRAP_VERSION = 1;
+export const GUEST_DIR = '/opt/hostbridge';
+export const GUEST_NODE = '/opt/hostbridge/node/bin/node';
+export const GUEST_SCRIPT = '/opt/hostbridge/guest.js';
+export const GUEST_MCP_COMMAND = '/usr/local/bin/hostbridge-mcp';
+export const MCP_SERVER_NAME = 'hostbridge';
+
+const NODE_VERSION = '22.23.5';
+const NODE_SHA256 = {
+  arm64: '2babb9eb5264860d540849f4b064a6fbdebcdc323657d9d382ce23d313fd5e09',
+  x64: 'cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8',
+};
+const CLAUDE_KEY_FINGERPRINT = '31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE';
+
+const ROOT_SCRIPT = `
+set -eu
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
+test "$(id -u)" -eq 0
+command -v apt-get >/dev/null 2>&1 || { echo "HostBridge bootstrap supports Debian/Ubuntu images only" >&2; exit 20; }
+dl() { curl --fail --silent --show-error --location --proto =https --proto-redir =https --tlsv1.2 --connect-timeout 15 --max-time 900 "$1" -o "$2"; }
+aptq() { apt-get -o DPkg::Lock::Timeout=120 -qq "$@" >/dev/null; }
+work=$(mktemp -d /tmp/hostbridge-bootstrap.XXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+
+aptq update
+aptq install -y --no-install-recommends ca-certificates curl gnupg xz-utils git "$@"
+
+case "$(uname -m)" in
+  aarch64|arm64) arch=arm64; sum=${NODE_SHA256.arm64} ;;
+  x86_64) arch=x64; sum=${NODE_SHA256.x64} ;;
+  *) echo "unsupported architecture $(uname -m)" >&2; exit 21 ;;
+esac
+if [ "$(${GUEST_NODE} --version 2>/dev/null || true)" != "v${NODE_VERSION}" ]; then
+  dl "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-$arch.tar.xz" "$work/node.tar.xz"
+  echo "$sum  $work/node.tar.xz" | sha256sum -c - >/dev/null
+  rm -rf ${GUEST_DIR}/node
+  mkdir -p ${GUEST_DIR}/node
+  tar --no-same-owner -xJf "$work/node.tar.xz" -C ${GUEST_DIR}/node --strip-components=1
+fi
+
+if ! command -v claude >/dev/null 2>&1; then
+  dl https://downloads.claude.ai/keys/claude-code.asc "$work/key.asc"
+  mkdir -m 0700 "$work/gpg"
+  fpr=$(GNUPGHOME="$work/gpg" gpg --batch --with-colons --show-keys "$work/key.asc" 2>/dev/null | awk -F: '$1=="fpr" {print $10; exit}')
+  test "$fpr" = ${CLAUDE_KEY_FINGERPRINT} || { echo "Claude Code signing key has an unexpected fingerprint: $fpr" >&2; exit 22; }
+  install -d -m 0755 /etc/apt/keyrings
+  install -m 0644 "$work/key.asc" /etc/apt/keyrings/claude-code.asc
+  echo "deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main" > /etc/apt/sources.list.d/claude-code.list
+  aptq update
+  aptq install -y --no-install-recommends claude-code
+fi
+
+printf '#!/bin/sh\\nexec ${GUEST_NODE} ${GUEST_SCRIPT} mcp "$@"\\n' > ${GUEST_MCP_COMMAND}
+chmod 0755 ${GUEST_MCP_COMMAND}
+echo "bootstrap=${BOOTSTRAP_VERSION}"
+echo "node=$(${GUEST_NODE} --version)"
+echo "claude=$(claude --version 2>/dev/null | head -n 1)"
+`;
+
+const APT_PACKAGE = /^[a-z0-9][a-z0-9.+-]{0,63}$/;
+
+/** Runs as root. Extra apt packages come from stack detection and are passed as data. */
+export function rootBootstrapArgv(aptPackages: readonly string[]): string[] {
+  const packages = aptPackages.filter((p) => APT_PACKAGE.test(p));
+  return ['/bin/sh', '-c', ROOT_SCRIPT, 'hb-bootstrap', ...packages];
+}
+
+/** Runs as root with the guest agent source on stdin. */
+export function installGuestArgv(): string[] {
+  return [
+    '/bin/sh',
+    '-c',
+    `umask 022 && mkdir -p ${GUEST_DIR} && cat > ${GUEST_SCRIPT}.tmp && mv ${GUEST_SCRIPT}.tmp ${GUEST_SCRIPT}`,
+    'hb-install-guest',
+  ];
+}
+
+/** Runs as the default user: registers the stdio MCP server with Claude Code. */
+export function registerMcpArgv(): string[] {
+  return [
+    '/bin/sh',
+    '-c',
+    `claude mcp remove --scope user ${MCP_SERVER_NAME} >/dev/null 2>&1 || true; claude mcp add --scope user ${MCP_SERVER_NAME} -- ${GUEST_MCP_COMMAND}`,
+    'hb-register-mcp',
+  ];
+}
+
+/** The relay: started by the daemon, stays connected over stdio. */
+export function relayArgv(): string[] {
+  return [GUEST_NODE, GUEST_SCRIPT, 'relay'];
+}

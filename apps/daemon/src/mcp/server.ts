@@ -1,0 +1,137 @@
+import { type AgentContext, API_VERSION, type DomainError, type UseCases } from '@hostbridge/core';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { CallToolRequestSchema, type CallToolResult, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+
+const text = (value: unknown, isError = false): CallToolResult => ({
+  content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }],
+  ...(isError ? { isError: true } : {}),
+});
+
+/** The single DomainError -> MCP mapping: a tool error with a message the agent can act on. */
+export function toolError(error: DomainError): CallToolResult {
+  const hints: Partial<Record<DomainError['code'], string>> = {
+    CommandNotAllowed: 'Call list_commands to see what this project allows.',
+    ApprovalDenied: 'Do not retry the same command unless the user asks you to.',
+    InvalidArguments: 'Check the command input schema from list_commands.',
+  };
+  const hint = hints[error.code];
+  return text(`${error.code}: ${error.message}${hint ? `\n${hint}` : ''}`, true);
+}
+
+const BUILTIN_TOOLS = [
+  {
+    name: 'list_commands',
+    description:
+      'List the host commands this project allows, with descriptions, approval policy and input schemas. Host commands run on the user\'s Mac, in the project folder that is mounted at /workspace here.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'run_command',
+    description:
+      'Run one allowed host command by id with typed arguments. Some commands wait for the user to approve them. Returns exit code, stdout and stderr (the end, if long) and a runId for get_command_log.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Command id from list_commands' },
+        args: { type: 'object', description: 'Arguments matching the command input schema', additionalProperties: true },
+      },
+      required: ['command'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_command_log',
+    description: 'Read the full stdout or stderr of an earlier run, in pages.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        stream: { type: 'string', enum: ['stdout', 'stderr'], default: 'stdout' },
+        offset: { type: 'integer', minimum: 0, default: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 100000, default: 50000 },
+      },
+      required: ['runId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_project_config',
+    description: "Show this project's HostBridge settings: installed palettes, commands and how to propose changes.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
+/** One MCP server per connection; `ctx` comes from the channel, never from the agent. */
+export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
+  const server = new Server(
+    { name: 'hostbridge', version: `0.1.0+api${API_VERSION}` },
+    {
+      capabilities: { tools: { listChanged: true } },
+      instructions:
+        'HostBridge runs a fixed set of approved commands on the host machine for this project. Use list_commands first. Never try to reach the host any other way.',
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const commands = await uc.listAgentCommands(ctx);
+    const config = await uc.agentProjectConfig(ctx);
+    const perCommand =
+      config.ok && config.value.commandTools
+        ? commands.map((c) => ({
+            name: c.id,
+            description: `${c.description} (host command, ${c.policy.decision === 'ask' ? 'asks the user first' : 'runs without asking'})`,
+            inputSchema: c.inputSchema,
+          }))
+        : [];
+    return { tools: [...BUILTIN_TOOLS, ...perCommand] };
+  });
+
+  const run = async (command: string, args: Record<string, unknown>) => {
+    const r = await uc.runCommand(ctx, command, args);
+    if (!r.ok) return toolError(r.error);
+    return text(r.value, r.value.exitCode !== 0);
+  };
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const name = request.params.name;
+    const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+    switch (name) {
+      case 'list_commands':
+        return text(
+          (await uc.listAgentCommands(ctx)).map((c) => ({
+            id: c.id,
+            description: c.description,
+            approval: c.policy.decision === 'ask' ? 'asks the user' : 'automatic',
+            inputSchema: c.inputSchema,
+          })),
+        );
+      case 'run_command': {
+        if (typeof args.command !== 'string') return text('run_command needs "command"', true);
+        const a = args.args;
+        if (a !== undefined && (typeof a !== 'object' || a === null || Array.isArray(a))) {
+          return text('"args" must be an object', true);
+        }
+        return run(args.command, (a ?? {}) as Record<string, unknown>);
+      }
+      case 'get_command_log': {
+        if (typeof args.runId !== 'string') return text('get_command_log needs "runId"', true);
+        const stream = args.stream === 'stderr' ? 'stderr' : 'stdout';
+        const offset = Number.isInteger(args.offset) ? (args.offset as number) : 0;
+        const limit = Number.isInteger(args.limit) ? (args.limit as number) : 50_000;
+        const r = await uc.getCommandLog(ctx, args.runId, stream, offset, limit);
+        return r.ok ? text(r.value) : toolError(r.error);
+      }
+      case 'get_project_config': {
+        const r = await uc.agentProjectConfig(ctx);
+        return r.ok ? text(r.value) : toolError(r.error);
+      }
+      default: {
+        const config = await uc.agentProjectConfig(ctx);
+        if (config.ok && config.value.commandTools) return run(name, args);
+        return text(`Unknown tool ${name}`, true);
+      }
+    }
+  });
+
+  return server;
+}

@@ -12,6 +12,8 @@ export interface DaemonConfig {
   isolateNetwork: boolean;
   logToStdout: boolean;
   webRoot: string;
+  commandPath: string;
+  approvalTimeoutMs: number;
 }
 
 const ORBCTL_CANDIDATES = [
@@ -33,5 +35,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     isolateNetwork: env.HB_ISOLATE_NETWORK !== '0',
     logToStdout: env.HB_LOG === 'stdout',
     webRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist'),
+    commandPath: env.HB_COMMAND_PATH ?? '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
+    approvalTimeoutMs: Number(env.HB_APPROVAL_TIMEOUT_SEC ?? 600) * 1000,
   };
 }

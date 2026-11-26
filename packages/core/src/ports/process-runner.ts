@@ -5,6 +5,8 @@ export interface ProcessRunOptions {
   timeoutMs?: number;
   /** Cap per stream; output beyond it is dropped and `truncated` is set. */
   maxOutputBytes?: number;
+  /** Written to stdin, then stdin is closed. */
+  stdin?: string;
 }
 
 export interface ProcessRunResult {
@@ -13,6 +15,20 @@ export interface ProcessRunResult {
   stderr: string;
   timedOut: boolean;
   truncated: boolean;
+}
+
+/** A long-running child with line-based stdio (used for the in-sandbox relay). */
+export interface LineProcess {
+  /** Writes one line (a trailing newline is added). Returns false once the process is gone. */
+  writeLine(line: string): boolean;
+  onLine(handler: (line: string) => void): void;
+  onStderr(handler: (text: string) => void): void;
+  onExit(handler: (code: number | null) => void): void;
+  kill(): void;
+}
+
+export interface ProcessSpawner {
+  spawn(argv: readonly string[], opts?: { env?: Record<string, string>; cwd?: string }): LineProcess;
 }
 
 /** Runs one program with an argv array. Never through a shell. */

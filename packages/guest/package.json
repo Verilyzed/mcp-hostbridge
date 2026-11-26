@@ -1,0 +1,7 @@
+{
+  "name": "@hostbridge/guest",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runs inside the sandbox: the relay the daemon talks to over stdio, and the stdio MCP server Claude Code starts.",
+  "files": ["guest.js"]
+}

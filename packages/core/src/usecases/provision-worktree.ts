@@ -3,6 +3,7 @@ import { err, ok, type Result } from '../domain/result';
 import { type Sandbox, type SandboxRef, type SandboxSpec, WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import type { ProvisionStep, Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
+import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
 import { runIsolationCheck } from './isolation';
 import { sandboxName, toDomainError, transition } from './shared';
 
@@ -41,6 +42,7 @@ export function provisionWorktree(deps: CoreDeps) {
           worktreeId: worktree.id,
           ref,
           guestPath: WORKSPACE_GUEST_PATH,
+          guestUser: null,
           isolation: null,
           createdAt: deps.clock.now().toISOString(),
         } satisfies Sandbox;
@@ -71,6 +73,14 @@ export function provisionWorktree(deps: CoreDeps) {
       }
       await done(step);
 
+      // 4. bootstrap: Node, Claude Code, guest agent, MCP registration (only inside a proven-isolated sandbox)
+      step = 'sandbox.bootstrap';
+      if (deps.settings.guestAgent !== null) {
+        const guestUser = await bootstrap(deps, sandbox.ref, deps.settings.guestAgent, project.stack.aptPackages);
+        await deps.sandboxes.save({ ...sandbox, isolation: report, guestUser });
+      }
+      await done(step);
+
       return ok(await transition(deps, worktree, 'ready'));
     } catch (e) {
       const error = toDomainError(step, e);
@@ -78,6 +88,36 @@ export function provisionWorktree(deps: CoreDeps) {
       return err(error);
     }
   };
+}
+
+async function bootstrap(
+  deps: CoreDeps,
+  ref: SandboxRef,
+  guestSource: string,
+  aptPackages: string[],
+): Promise<string> {
+  const check = async (label: string, r: { exitCode: number; stderr: string; stdout: string }) => {
+    if (r.exitCode !== 0) {
+      const detail = (r.stderr || r.stdout).trim().split('\n').slice(-5).join(' | ');
+      throw new Error(`${label} exited with ${r.exitCode}: ${detail}`);
+    }
+    return r;
+  };
+  const who = await check('id', await deps.provider.exec(ref, ['id', '-un'], { timeoutMs: 30_000 }));
+  const guestUser = who.stdout.trim() || 'root';
+  await check(
+    'bootstrap',
+    await deps.provider.exec(ref, rootBootstrapArgv(aptPackages), { user: 'root', cwd: '/', timeoutMs: 20 * 60_000 }),
+  );
+  await check(
+    'guest agent install',
+    await deps.provider.exec(ref, installGuestArgv(), { user: 'root', cwd: '/', stdin: guestSource, timeoutMs: 60_000 }),
+  );
+  await check(
+    'MCP registration',
+    await deps.provider.exec(ref, registerMcpArgv(), { user: guestUser, timeoutMs: 120_000 }),
+  );
+  return guestUser;
 }
 
 async function createSandbox(deps: CoreDeps, spec: SandboxSpec): Promise<SandboxRef> {

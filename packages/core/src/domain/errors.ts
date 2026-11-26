@@ -17,7 +17,17 @@ export type DomainError =
   | { code: 'ProviderNotIsolating'; message: string; providerId: string }
   | { code: 'SandboxNotRunning'; message: string; sandboxName: string }
   | { code: 'SandboxStepFailed'; message: string; step: string }
-  | { code: 'IsolationViolated'; message: string; report: IsolationReport };
+  | { code: 'IsolationViolated'; message: string; report: IsolationReport }
+  | { code: 'CommandNotAllowed'; message: string; commandId: string }
+  | { code: 'ApprovalDenied'; message: string; approvalId: string; status: 'denied' | 'expired' }
+  | { code: 'ApprovalNotFound'; message: string; approvalId: string }
+  | { code: 'RunNotFound'; message: string; runId: string }
+  | { code: 'PaletteInvalid'; message: string; issues: { path: string; message: string }[] }
+  | { code: 'PaletteNotFound'; message: string; paletteId: string; version: string }
+  | { code: 'PaletteInUse'; message: string; paletteId: string; projectIds: string[] }
+  | { code: 'ConfigInvalid'; message: string; issues: { path: string; message: string }[] }
+  | { code: 'ConfigChanged'; message: string }
+  | { code: 'ConfigUnsafe'; message: string };
 
 export type DomainErrorCode = DomainError['code'];
 
@@ -87,4 +97,57 @@ export const errors = {
       .join('; ')}`,
     report,
   }),
+  commandNotAllowed: (commandId: string, reason: string): DomainError => ({
+    code: 'CommandNotAllowed',
+    message: `Command ${commandId} is not allowed: ${reason}`,
+    commandId,
+  }),
+  approvalDenied: (approvalId: string, status: 'denied' | 'expired', reason: string | null): DomainError => ({
+    code: 'ApprovalDenied',
+    message:
+      status === 'expired'
+        ? 'The user did not approve the command in time'
+        : `The user denied the command${reason ? `: ${reason}` : ''}`,
+    approvalId,
+    status,
+  }),
+  approvalNotFound: (approvalId: string): DomainError => ({
+    code: 'ApprovalNotFound',
+    message: `No pending approval ${approvalId}`,
+    approvalId,
+  }),
+  runNotFound: (runId: string): DomainError => ({ code: 'RunNotFound', message: `No command run ${runId}`, runId }),
+  paletteInvalid: (issues: { path: string; message: string }[]): DomainError => ({
+    code: 'PaletteInvalid',
+    message: `Invalid palette: ${issues
+      .slice(0, 5)
+      .map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
+      .join('; ')}`,
+    issues,
+  }),
+  paletteNotFound: (paletteId: string, version: string): DomainError => ({
+    code: 'PaletteNotFound',
+    message: `Palette ${paletteId}@${version} is not in the library`,
+    paletteId,
+    version,
+  }),
+  paletteInUse: (paletteId: string, projectIds: string[]): DomainError => ({
+    code: 'PaletteInUse',
+    message: `Palette ${paletteId} is installed in ${projectIds.length} project(s)`,
+    paletteId,
+    projectIds,
+  }),
+  configInvalid: (issues: { path: string; message: string }[]): DomainError => ({
+    code: 'ConfigInvalid',
+    message: `Invalid project.json: ${issues
+      .slice(0, 5)
+      .map((i) => (i.path ? `${i.path}: ${i.message}` : i.message))
+      .join('; ')}`,
+    issues,
+  }),
+  configChanged: (): DomainError => ({
+    code: 'ConfigChanged',
+    message: '.hostbridge/project.json changed on disk since you last saw it; review it first',
+  }),
+  configUnsafe: (reason: string): DomainError => ({ code: 'ConfigUnsafe', message: `project.json cannot be used: ${reason}` }),
 } as const;

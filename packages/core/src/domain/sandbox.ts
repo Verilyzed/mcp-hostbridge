@@ -40,6 +40,8 @@ export interface SandboxCapabilities {
 
 export interface ExecOpts {
   user?: string;
+  /** Written to the program's stdin, then stdin is closed. */
+  stdin?: string;
   cwd?: string;
   timeoutMs?: number;
 }
@@ -71,6 +73,8 @@ export const Sandbox = z.object({
   worktreeId: z.string(),
   ref: SandboxRef,
   guestPath: z.string(),
+  /** The sandbox's default (non-root) user; Claude runs as this user. */
+  guestUser: z.string().nullable(),
   isolation: IsolationReport.nullable(),
   createdAt: z.string(),
 });

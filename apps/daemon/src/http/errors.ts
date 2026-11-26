@@ -14,6 +14,16 @@ const STATUS: Record<DomainErrorCode, number> = {
   SandboxNotRunning: 409,
   SandboxStepFailed: 502,
   IsolationViolated: 409,
+  CommandNotAllowed: 403,
+  ApprovalDenied: 403,
+  ApprovalNotFound: 404,
+  RunNotFound: 404,
+  PaletteInvalid: 422,
+  PaletteNotFound: 404,
+  PaletteInUse: 409,
+  ConfigInvalid: 422,
+  ConfigChanged: 409,
+  ConfigUnsafe: 409,
 };
 
 /** The single DomainError -> HTTP mapping (RFC 9457 problem details). */

@@ -9,4 +9,6 @@ export interface WorktreeView extends Worktree {
 
 export interface ProjectView extends Project {
   worktrees: WorktreeView[];
+  /** `.hostbridge/project.json` on disk differs from the accepted config. */
+  configDrift: 'none' | 'changed' | 'deleted' | 'unsafe';
 }

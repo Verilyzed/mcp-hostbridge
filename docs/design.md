@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-26 · phase 0 implemented
+Status: draft · 2026-11-26 · phases 0 and 1 implemented
 
 ## Overview
 
@@ -152,7 +152,9 @@ stateDiagram-v2
 | --- | --- |
 | `packages/core` | nothing (only `zod`) |
 | `packages/providers` | `core` |
-| `apps/daemon` | `core`, `providers`, `palettes` |
+| `packages/palettes` | nothing (JSON files) |
+| `packages/guest` | nothing (plain Node script copied into sandboxes) |
+| `apps/daemon` | `core`, `providers`, `palettes`, `guest` |
 | `apps/web` | `core` (types and schemas only) |
 | `apps/vscode` | `core` (types and schemas only) |
 
@@ -171,7 +173,7 @@ In mounted mode only the project folder is shared between host and VM; the agent
 1. The user adds a project and picks its folder in the web app.
 2. HostBridge detects the stack (package.json, pyproject, Gradle, Xcode project, devcontainer.json) and proposes a VM image, setup script and matching palettes.
 3. The OrbStack provider creates the VM and mounts *only* that folder at a fixed path, e.g. `/workspace`.
-4. A bootstrap script installs Claude Code and registers the HostBridge MCP server in the VM, with a token scoped to this project.
+4. A bootstrap script (run only after isolation is proven) installs Node, Claude Code from Anthropic's signed apt repository (key fingerprint pinned), the HostBridge guest agent, and the apt packages stack detection suggested, then registers the `hostbridge` MCP server for the VM's default user (`claude mcp add --scope user hostbridge -- hostbridge-mcp`).
 5. The user (or the VS Code button) opens a terminal in the VM with `claude` running in `/workspace`.
 6. Edits made by the agent appear on the host instantly; the host IDE, git and tooling see the same files.
 7. When the agent needs a host capability (build an iOS app, run `docker compose`, query a local DB), it calls an MCP tool; HostBridge checks the project's palettes and runs the command on the host.
@@ -227,11 +229,28 @@ Isolated mode is secondary for v1: it ships with create, clone, open-terminal an
 
 The MCP server runs on the host inside the HostBridge daemon and is the only door from a VM to the host; every call is tied to one project and checked against that project's palettes.
 
-**Transport and auth**
+**Transport and identity (as built in phase 1)**
 
-- Streamable HTTP, served by the daemon at `http://host.orb.internal:<port>/mcp`. **Needs rework for phase 1:** isolated OrbStack machines (see *Mounted mode*) cannot reach the macOS host over the network, so this URL is unreachable from the sandbox. See *Open questions*.
-- Each VM gets a bearer token at bootstrap; the token maps to exactly one project and worktree. Tokens rotate when the VM is recreated.
-- The daemon listens only on the OrbStack bridge interface and `localhost`, never on the LAN.
+Isolated OrbStack machines cannot open connections to the Mac, so the connection runs the other way:
+
+```mermaid
+flowchart LR
+  subgraph VM["Sandbox (isolated)"]
+    CC["Claude Code"] -- "stdio" --> SHIM["hostbridge-mcp<br/>(guest.js mcp)"]
+    SHIM -- "Unix socket<br/>~/.hostbridge/mcp.sock" --> RELAY["guest.js relay"]
+  end
+  subgraph Host["Host"]
+    SUP["Relay supervisor"] --> MCPS["MCP server<br/>one session per connection"]
+    MCPS --> UC["Use cases"]
+  end
+  SUP -- "orbctl run …relay<br/>stdin/stdout" --- RELAY
+```
+
+- The daemon starts `guest.js relay` inside each ready sandbox through `orbctl run` and keeps its stdin/stdout. The relay listens on a Unix socket (mode 0600) in the default user's home and multiplexes every connection over stdio as JSON lines `{c, t: open|msg|close, m}`.
+- Claude Code starts `hostbridge-mcp` as a stdio MCP server; it only pipes stdio to the socket.
+- **No bearer tokens.** The project and worktree are bound to the channel: everything that arrives on a sandbox's relay acts for that sandbox's project, and the agent cannot claim another. Nothing usable leaks if the VM is copied, and recreating the VM needs no rotation. This replaces the token design and the `McpToken` model.
+- The supervisor restarts a relay that exits, with backoff (0.5 s up to 30 s), and shows the link state in the UI (`/api/channels`).
+- The daemon still listens only on 127.0.0.1; nothing in the sandbox can reach it over the network.
 
 **Tools exposed to the agent**
 
@@ -249,12 +268,14 @@ Each enabled command can also be exposed as its own MCP tool (e.g. `ios_build`),
 
 - Commands are templates, not shell strings: `xcodebuild -scheme {{scheme}} -destination {{destination}}`. Arguments are validated against a JSON schema and passed as argv, never through a shell.
 - Working directory defaults to the project root on the host; a command may only set a `cwd` inside it.
-- Per command: timeout, environment allowlist, and an approval policy — `auto`, `ask` (prompt in the web app, with optional desktop notification) or `deny`.
+- Per command: timeout, environment allowlist, and an approval policy — `auto`, `ask` (prompt in the web app, with a macOS notification) or `deny`. Host commands get only `PATH` (`HB_COMMAND_PATH`), `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR` plus the names the command lists in `env`.
+- `ask` blocks the MCP call until the user decides, up to `HB_APPROVAL_TIMEOUT_SEC` (default 600 s); then the request expires and the agent gets a tool error. A denial's optional reason is passed to the agent. Approvals left open by a daemon restart are expired on start.
+- `path` params accept a project-relative path or one under `/workspace`; they are resolved with symlinks followed and refused if they end up outside the project. The host path is what the command receives.
 - Every run is written to an audit log with project, command, arguments, user decision, exit code and duration.
 
 **Configuration through MCP**
 
-The agent may read the project configuration and propose changes (for example, enabling a palette it needs), but changes only take effect after the user approves them in the web app.
+The agent may read the project configuration (`get_project_config`) and propose changes by editing `.hostbridge/project.json` in `/workspace`. Changes only take effect after the user accepts them in the web app (see *Source of truth for configuration*).
 
 ## Command palettes and marketplace
 
@@ -433,7 +454,11 @@ The core refuses to create a mounted-mode sandbox on a provider whose `capabilit
 | Installed palettes, per-project overrides, default image and setup script | `.hostbridge/project.json` in the repo | Shared with the team via git, reviewable in PRs |
 | Sandboxes, tokens, command runs, approvals, worktree state | SQLite under `~/.hostbridge` | Local, machine-specific state |
 
-The daemon reads `project.json` through `ProjectConfigStore` and watches it for changes. Changes the agent proposes via MCP are written to that file only after the user approves them.
+The project folder is writable by the agent, so the daemon never trusts the file on disk directly:
+
+- It stores the **accepted** config and the file's hash in SQLite and uses only that. Any other content on disk (a teammate's change from git, or an agent edit) is shown as a proposal with a diff; the user accepts it (bound to the hash they reviewed) or restores the accepted version. An existing `project.json` in a newly added project starts out as a proposal too.
+- While the file has unreviewed changes, HostBridge refuses its own config writes, so it never silently overwrites someone's edit.
+- `.hostbridge` and `project.json` must not be symlinks; reads use `O_NOFOLLOW`, writes go to an `O_EXCL` temp file that is renamed into place.
 
 **Testing strategy**
 
@@ -459,7 +484,10 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Agent reaches other host services or the LAN | VM network restricted to internet egress + the HostBridge endpoint; daemon not bound to LAN interfaces |
 | Command injection via arguments | argv templates, no shell; Zod/JSON-schema validation; `cwd` locked to project root |
 | Malicious or careless palette from the marketplace | Import diff + explicit approval; `exec` and `approval` changes force re-approval; signed palettes later |
-| Token theft from one VM used for another project | Tokens scoped to one project/worktree, rotated on VM recreate, stored only in that VM |
+| One VM acting for another project | No tokens: identity is the relay channel the daemon opened into that VM |
+| Agent edits `.hostbridge/project.json` to grant itself commands | Only the accepted config (hash in SQLite) is used; disk changes need review |
+| Agent plants symlinks (`.hostbridge`, path arguments) to reach host files | No-follow reads, `O_EXCL` writes, path params resolved and confined to the project |
+| An allowed command runs code the agent wrote (build scripts, compose files, git hooks) | Approval `ask` by default for such commands; `git-host` disables hooks; documented per palette |
 | Agent writes a malicious file the host later executes (git hooks, `package.json` scripts, `.vscode/tasks.json`) | Warn on changes to these files in the web UI; option to mount `.git/hooks` read-only |
 | Web UI hijacked by a website (CSRF / DNS rebinding) | Daemon checks `Origin` and `Host`, requires a local session token for UI calls |
 
@@ -472,7 +500,7 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | Phase | Scope | Done when |
 | --- | --- | --- |
 | 0 · Foundation ✅ built, check pending | Monorepo, daemon, DB · OrbStack provider · Add project + folder · Locked-down mounts | VM sees only `/workspace` (`pnpm phase0:check` on the Mac) |
-| **1 · Mounted MVP** | Stack auto-detect · VM bootstrap script · MCP server + tokens · Palette import/export · Approvals + audit log | Claude runs a host command |
+| **1 · Mounted MVP** ✅ built, check pending | Stack auto-detect · VM bootstrap script · MCP server (channel-bound, no tokens) · Palette import/export · Approvals + audit log | Claude runs a host command (`pnpm phase1:check` on the Mac) |
 | 2 · Editor + worktrees | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click |
 | 3 · Requests + more | Command requests · Isolated-mode sync · More VM providers · Signed palettes | AI proposes commands |
 
@@ -481,10 +509,10 @@ Phases run in order; each closes when its "done when" check passes end to end on
 **Open questions**
 
 - [x] How do we stop OrbStack sharing `/Users`? **Isolated OrbStack machines** (`--isolated --mount <project>:/workspace`), checked by an isolation probe on every create. See *Mounted mode*.
-- [ ] How does the agent reach the MCP server from an isolated machine, which cannot open connections to the host? Candidates: the daemon pushes a reverse tunnel into the VM (`ssh -R` over OrbStack's SSH, ending at a Unix socket or a loopback port inside the VM); a small stdio MCP shim in the VM that the daemon connects to through `orbctl run`; or relaxing isolation for exactly one host port (only if OrbStack supports it). Decide at the start of phase 1.
+- [x] How does the agent reach the MCP server from an isolated machine? **A relay the daemon starts with `orbctl run`**, with a stdio shim for Claude Code. See *HostBridge MCP server*.
 - [ ] Network egress in the VM: open internet, an allowlist (Anthropic API, package registries, git host), or configurable per project?
-- [ ] Claude authentication in the VM: login per VM, an API key injected by HostBridge, or a shared credentials file?
-- [ ] Default approval policy for imported commands: `ask` or `auto`?
+- [ ] Claude authentication in the VM: login per VM, an API key injected by HostBridge, or a shared credentials file? *Phase 1: the user logs in once per VM (`claude` prompts on first start).*
+- [ ] Default approval policy for imported commands: `ask` or `auto`? *Phase 1: a command without `approval` gets `ask`; the import preview flags every `auto` command.*
 - [ ] Where worktrees live by default: next to the project (`<project>.worktrees/`) or under `~/.hostbridge/worktrees/`?
 - [ ] Browser UI plus daemon only, or also a desktop wrapper (Tauri / Electron)?
 - [ ] Where the first marketplace lives: an internal git repository or a public one?

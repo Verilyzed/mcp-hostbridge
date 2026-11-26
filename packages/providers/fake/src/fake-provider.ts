@@ -1,4 +1,6 @@
 import type {
+  LineProcess,
+  ProcessSpawner,
   ExecOpts,
   ExecResult,
   SandboxCapabilities,
@@ -25,6 +27,11 @@ export interface FakeProviderOptions {
   hostCommands?: boolean;
   /** Fail the next call of the named operation once. */
   failOnce?: Partial<Record<'create' | 'start' | 'remove' | 'exec', string>>;
+  /** Runs `spawn` argv as local processes (e.g. the guest relay under Node) instead of an echo stub. */
+  spawner?: ProcessSpawner;
+  /** Maps sandbox argv to local argv for `spawner`. */
+  mapSpawnArgv?: (argv: readonly string[]) => string[];
+  spawnEnv?: Record<string, string>;
 }
 
 /**
@@ -35,6 +42,8 @@ export class FakeSandboxProvider implements SandboxProvider {
   readonly id = 'fake';
   readonly machines = new Map<string, FakeMachine>();
   readonly calls: string[] = [];
+  /** Scripts run through `/bin/sh -c`, with their stdin, in order. */
+  readonly scripts: { name: string; user: string | undefined; stdin: string | undefined }[] = [];
   #seq = 0;
 
   constructor(public options: FakeProviderOptions = {}) {}
@@ -77,15 +86,33 @@ export class FakeSandboxProvider implements SandboxProvider {
     this.machines.delete(ref.id);
   }
 
-  async exec(ref: SandboxRef, argv: readonly string[], _opts?: ExecOpts): Promise<ExecResult> {
+  async exec(ref: SandboxRef, argv: readonly string[], opts: ExecOpts = {}): Promise<ExecResult> {
     this.#maybeFail('exec');
     const m = this.#get(ref);
     if (!m.running) throw new SandboxProviderError(`${ref.name} is not running`);
     if (argv[3] === 'hb-isolation-probe') return { exitCode: 0, stdout: this.#probe(m, argv[4] ?? ''), stderr: '' };
+    if (argv[0] === '/bin/sh' && argv[1] === '-c') {
+      this.scripts.push({ name: argv[3] ?? '', user: opts.user, stdin: opts.stdin });
+      return { exitCode: 0, stdout: '', stderr: '' };
+    }
+    if (argv[0] === 'id' && argv[1] === '-un') return { exitCode: 0, stdout: `${opts.user ?? 'dev'}\n`, stderr: '' };
     if (argv[0] === 'echo') return { exitCode: 0, stdout: `${argv.slice(1).join(' ')}\n`, stderr: '' };
     if (argv[0] === 'true') return { exitCode: 0, stdout: '', stderr: '' };
     if (argv[0] === 'false') return { exitCode: 1, stdout: '', stderr: '' };
     return { exitCode: 127, stdout: '', stderr: `${argv[0]}: command not found` };
+  }
+
+  spawn(ref: SandboxRef, argv: readonly string[]): LineProcess {
+    this.calls.push(`spawn ${ref.name} ${argv.join(' ')}`);
+    const m = this.#get(ref);
+    if (!m.running) throw new SandboxProviderError(`${ref.name} is not running`);
+    if (this.options.spawner) {
+      return this.options.spawner.spawn(
+        this.options.mapSpawnArgv ? this.options.mapSpawnArgv(argv) : argv,
+        this.options.spawnEnv ? { env: this.options.spawnEnv } : {},
+      );
+    }
+    return echoProcess();
   }
 
   async status(ref: SandboxRef): Promise<SandboxStatus> {
@@ -121,4 +148,30 @@ export class FakeSandboxProvider implements SandboxProvider {
       throw new SandboxProviderError(message);
     }
   }
+}
+
+/** A process that writes back every line it receives, like `cat`. */
+function echoProcess(): LineProcess {
+  const lineHandlers: ((line: string) => void)[] = [];
+  const exitHandlers: ((code: number | null) => void)[] = [];
+  let alive = true;
+  return {
+    writeLine(line) {
+      if (!alive) return false;
+      queueMicrotask(() => {
+        for (const h of lineHandlers) h(line);
+      });
+      return true;
+    },
+    onLine: (h) => void lineHandlers.push(h),
+    onStderr: () => {},
+    onExit: (h) => void exitHandlers.push(h),
+    kill() {
+      if (!alive) return;
+      alive = false;
+      queueMicrotask(() => {
+        for (const h of exitHandlers) h(null);
+      });
+    },
+  };
 }

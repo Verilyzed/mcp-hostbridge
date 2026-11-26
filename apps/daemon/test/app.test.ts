@@ -1,48 +1,27 @@
-import { mkdtempSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { type CoreDeps, createUseCases, type DomainEvent, InProcessEventBus } from '@hostbridge/core';
-import { FakeFolders, FixedClock, ManualTasks, SequentialIds } from '@hostbridge/core/testing';
-import { FakeSandboxProvider } from '@hostbridge/provider-fake';
+import type { DomainEvent, InProcessEventBus } from '@hostbridge/core';
+import type { ManualTasks } from '@hostbridge/core/testing';
+import type { FakeSandboxProvider } from '@hostbridge/provider-fake';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openDatabase } from '../src/adapters/sqlite/db';
-import { SqliteProjects, SqliteSandboxes, SqliteWorktrees } from '../src/adapters/sqlite/repositories';
 import { buildApp } from '../src/http/app';
+import { daemonDeps } from './helpers';
 
 const TOKEN = 'a'.repeat(64);
 const HOST = '127.0.0.1:7420';
 const ORIGIN = 'http://127.0.0.1:7420';
 const auth = { host: HOST, authorization: `Bearer ${TOKEN}` };
 
-let dir: string;
-let close: () => void;
+let env: Awaited<ReturnType<typeof daemonDeps>>;
 let tasks: ManualTasks;
 let provider: FakeSandboxProvider;
 let events: InProcessEventBus;
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'hb-daemon-'));
-  const opened = await openDatabase(join(dir, 'test.db'));
-  close = opened.close;
-  tasks = new ManualTasks();
-  provider = new FakeSandboxProvider();
-  events = new InProcessEventBus();
-  const deps: CoreDeps = {
-    projects: new SqliteProjects(opened.db),
-    worktrees: new SqliteWorktrees(opened.db),
-    sandboxes: new SqliteSandboxes(opened.db),
-    provider,
-    folders: new FakeFolders({ '/Users/dev/shop': true, '/Users/dev': true }),
-    events,
-    clock: new FixedClock(),
-    ids: new SequentialIds(),
-    tasks,
-    settings: { sandboxImage: 'ubuntu', isolateNetwork: true },
-  };
+  env = await daemonDeps();
+  ({ tasks, provider, events } = env);
   app = await buildApp({
-    useCases: createUseCases(deps),
+    useCases: env.uc,
     events,
     security: { sessionToken: TOKEN, allowedHosts: [HOST], allowedOrigins: [ORIGIN] },
   });
@@ -50,8 +29,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await app.close();
-  close();
-  rmSync(dir, { recursive: true, force: true });
+  env.cleanup();
 });
 
 describe('projects API (SQLite + fake provider)', () => {
@@ -71,7 +49,7 @@ describe('projects API (SQLite + fake provider)', () => {
     const got = await app.inject({ method: 'GET', url: `/api/projects/${project.id}`, headers: auth });
     const wt = got.json().worktrees[0];
     expect(wt.state).toBe('ready');
-    expect(wt.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify']);
+    expect(wt.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap']);
     expect(wt.sandbox.ref.name).toBe('hb-shop');
     expect(wt.sandbox.isolation.ok).toBe(true);
 

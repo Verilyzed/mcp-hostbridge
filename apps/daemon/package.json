@@ -15,15 +15,18 @@
   "dependencies": {
     "@fastify/static": "^11.0.0",
     "@hostbridge/core": "workspace:*",
+    "@hostbridge/guest": "workspace:*",
+    "@hostbridge/palettes": "workspace:*",
     "@hostbridge/provider-fake": "workspace:*",
     "@hostbridge/provider-orbstack": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
-    "zod": "^4.6.7",
-    "pino": "^10.4.0"
+    "pino": "^10.4.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "drizzle-kit": "^0.31.11",
-    "@hostbridge/core": "workspace:*"
+    "@hostbridge/core": "workspace:*",
+    "drizzle-kit": "^0.31.11"
   }
 }
