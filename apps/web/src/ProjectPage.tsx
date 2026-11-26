@@ -248,7 +248,7 @@ function SandboxPanel({ worktree: w }: { project: ProjectView; worktree: Worktre
             <>
               <dt>Open Claude</dt>
               <dd>
-                <CopyText text={`orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} claude`} />
+                <CopyText text={`orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} hostbridge-claude`} />
               </dd>
             </>
           )}

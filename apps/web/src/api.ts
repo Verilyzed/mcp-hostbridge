@@ -1,5 +1,7 @@
 import type {
   ApprovalRequest,
+  ClaudeLoginKind,
+  ClaudeLoginStatus,
   CommandInfo,
   CommandOverride,
   CommandRun,
@@ -59,6 +61,10 @@ export type PaletteInput = { palette: unknown; source?: string } | { url: string
 
 export const api = {
   provider: () => call<ProviderInfo>('GET', '/api/provider'),
+  claudeLogin: () => call<ClaudeLoginStatus>('GET', '/api/settings/claude-login'),
+  setClaudeLogin: (input: { secret: string; kind?: ClaudeLoginKind }) =>
+    call<ClaudeLoginStatus>('PUT', '/api/settings/claude-login', input),
+  clearClaudeLogin: () => call<void>('DELETE', '/api/settings/claude-login'),
   projects: () => call<ProjectView[]>('GET', '/api/projects'),
   project: (id: string) => call<ProjectView>('GET', `/api/projects/${id}`),
   addProject: (input: { name: string; hostPath: string }) => call<ProjectView>('POST', '/api/projects', input),

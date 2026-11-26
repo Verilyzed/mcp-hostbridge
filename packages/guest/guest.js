@@ -7,6 +7,9 @@
 //                user's home and multiplexes every connection over stdio as JSON lines:
 //                {"c":<conn>,"t":"open"|"msg"|"close","m":<one JSON-RPC message>}
 //   mcp          The stdio MCP server registered with Claude Code. Pipes stdio to the relay socket.
+//   claude [args]  `hostbridge-claude`: asks the host for the shared Claude login over the
+//                relay socket, then runs `claude` with it in the environment (never on disk).
+//                Without a login (or without the relay) it runs plain `claude`.
 //   call <tool> [json-args]
 //                Minimal MCP client for checks: initialize, call one tool, print the result.
 'use strict';
@@ -120,6 +123,100 @@ function mcp() {
   socket.on('close', () => process.exit(0));
 }
 
+const CREDENTIAL_METHOD = 'hostbridge/claudeCredential';
+const CREDENTIAL_TIMEOUT_MS = 5000;
+
+/** Skips Claude Code's first-start screens; pre-approves an API key's prompt. Best effort. */
+function markOnboarded(credential) {
+  const file = path.join(os.homedir(), '.claude.json');
+  let config = {};
+  try {
+    config = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return;
+  } catch (e) {
+    if (e.code !== 'ENOENT') return; // unreadable or not JSON: leave the user's file alone
+  }
+  let changed = false;
+  if (config.hasCompletedOnboarding !== true) {
+    config.hasCompletedOnboarding = true;
+    changed = true;
+  }
+  if (credential.kind === 'apiKey') {
+    const responses = config.customApiKeyResponses && typeof config.customApiKeyResponses === 'object' ? config.customApiKeyResponses : {};
+    const approved = Array.isArray(responses.approved) ? responses.approved : [];
+    const id = credential.secret.slice(-20);
+    if (!approved.includes(id)) {
+      config.customApiKeyResponses = { ...responses, approved: [...approved, id] };
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try {
+    const tmp = `${file}.hostbridge-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, file);
+  } catch {}
+}
+
+function claude(args) {
+  const { spawn } = require('node:child_process');
+  let launched = false;
+
+  const launch = (credential, note) => {
+    if (launched) return;
+    launched = true;
+    clearTimeout(timer);
+    socket.destroy();
+    if (note) process.stderr.write(`hostbridge: ${note}\n`);
+    const env = { ...process.env };
+    delete env.HB_SOCKET;
+    if (credential) {
+      delete env.CLAUDE_CODE_OAUTH_TOKEN;
+      delete env.ANTHROPIC_API_KEY;
+      if (credential.kind === 'oauth') env.CLAUDE_CODE_OAUTH_TOKEN = credential.secret;
+      else env.ANTHROPIC_API_KEY = credential.secret;
+      markOnboarded(credential);
+    }
+    const child = spawn('claude', args, { stdio: 'inherit', env });
+    // The terminal sends Ctrl-C to the whole process group; claude handles it.
+    process.on('SIGINT', () => {});
+    for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
+    child.on('error', (e) => {
+      process.stderr.write(e.code === 'ENOENT' ? 'hostbridge: claude is not installed in this sandbox\n' : `hostbridge: ${e.message}\n`);
+      process.exit(127);
+    });
+    child.on('exit', (code, signal) => {
+      if (signal) {
+        process.removeAllListeners(signal);
+        process.kill(process.pid, signal);
+      } else process.exit(code ?? 1);
+    });
+  };
+
+  const timer = setTimeout(
+    () => launch(null, 'HostBridge did not answer in time; starting claude without the shared login.'),
+    CREDENTIAL_TIMEOUT_MS,
+  );
+  const socket = net.connect(socketPath());
+  socket.on('error', () => launch(null, 'HostBridge relay is not running; starting claude without the shared login.'));
+  socket.on('connect', () => socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: CREDENTIAL_METHOD })}\n`));
+  socket.on('close', () => launch(null, null));
+  lines(socket, (line) => {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (msg.id !== 1) return;
+    const credential = msg.result && msg.result.credential;
+    if (msg.error) launch(null, `${msg.error.message}; starting claude without the shared login.`);
+    else if (credential && (credential.kind === 'oauth' || credential.kind === 'apiKey') && typeof credential.secret === 'string') {
+      launch(credential, null);
+    } else launch(null, null);
+  });
+}
+
 function call(tool, argsJson) {
   if (!tool) {
     process.stderr.write('usage: guest.js call <tool> [json-args]\n');
@@ -153,8 +250,9 @@ function call(tool, argsJson) {
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === 'relay') relay();
 else if (mode === 'mcp') mcp();
+else if (mode === 'claude') claude(rest);
 else if (mode === 'call') call(rest[0], rest[1]);
 else {
-  process.stderr.write('usage: guest.js relay | mcp | call <tool> [json-args]\n');
+  process.stderr.write('usage: guest.js relay | mcp | claude [args] | call <tool> [json-args]\n');
   process.exit(2);
 }

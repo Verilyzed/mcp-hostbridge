@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-26 · phases 0–2 implemented
+Status: draft · 2026-11-26 · phases 0–3 implemented
 
 ## Overview
 
@@ -374,7 +374,7 @@ flowchart LR
   U["User"] -- "claude setup-token<br/>or API key" --> UI["Web UI · Settings"]
   UI --> KC["macOS Keychain<br/>(daemon only)"]
   subgraph VM["Sandbox"]
-    W["hostbridge-claude<br/>(guest wrapper)"] -- "auth.get" --> RELAY["guest.js relay"]
+    W["hostbridge-claude<br/>(guest wrapper)"] -- "hostbridge/claudeCredential" --> RELAY["guest.js relay"]
     W -- "exec with env" --> CC["claude"]
   end
   KC --> SUP["Relay supervisor"]
@@ -382,10 +382,12 @@ flowchart LR
 ```
 
 - **One credential, two kinds.** Pro/Max/Team users run `claude setup-token` on the host once and paste the long-lived OAuth token (about one year) into *Settings → Claude login*; Console users paste an API key instead. The daemon stores it in the macOS Keychain, never in SQLite or `~/.hostbridge`.
-- **Delivery over the relay, not the disk.** The bootstrap installs `hostbridge-claude`, a small wrapper in the guest. It asks the relay for the credential (`auth.get`, answered only on that sandbox's channel), sets `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in its own environment and `exec`s `claude`. The token never lands in a file in the VM, in the image, or in the host's terminal command line.
-- **No first-start prompts.** The bootstrap writes `hasCompletedOnboarding: true` into the guest user's `~/.claude.json`, so `claude` skips the login and theme screens.
-- **Terminal command.** `attachArgv` starts `hostbridge-claude` instead of `claude`; the VS Code extension and *Open Claude* need no change.
-- **Rotation.** Replacing the credential in the UI applies to every sandbox on the next `claude` start; *Sign out* deletes it from the Keychain. A project can opt out and keep per-VM login.
+- **Delivery over the relay, not the disk.** `hostbridge-claude` is a small wrapper around `guest.js claude`. It connects to the relay socket and sends one JSON-RPC request, `hostbridge/claudeCredential`; the daemon answers it on that sandbox's channel instead of opening an MCP session, and logs a `ClaudeCredentialIssued` event. The wrapper sets `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in its own environment and `exec`s `claude`. The token never lands in a file in the VM, in the image, or in the host's terminal command line.
+- **No first-start prompts.** When a login is handed over, the wrapper sets `hasCompletedOnboarding: true` in the guest user's `~/.claude.json` (and, for an API key, pre-approves it under `customApiKeyResponses`), so `claude` skips the login and theme screens. Other settings in the file are kept.
+- **Terminal command.** `attachArgv` starts `/usr/local/bin/hostbridge-claude` instead of `claude`; the VS Code extension needs no change. Before every relay start the daemon reinstalls `guest.js` and both wrappers as root, so sandboxes made by older versions get the launcher too.
+- **Storage.** `KeychainSecretStore` writes through `security -i` on stdin (base64 value, service `HostBridge`), so the secret never shows in a process list. On Linux dev machines a `0600` file `~/.hostbridge/secrets.json` stands in.
+- **API.** `GET`/`PUT`/`DELETE /api/settings/claude-login`; `GET` returns kind, date and the last four characters, never the secret.
+- **Rotation.** Replacing the credential in the UI applies to every sandbox on the next `claude` start; *Sign out* deletes it from the Keychain. *Later:* a per-project opt-out that keeps per-VM login.
 - **Fallback.** Without a stored credential, `hostbridge-claude` runs plain `claude`, which prompts for a login as in phases 1–2.
 
 **Not chosen**
@@ -552,7 +554,7 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 0 · Foundation ✅ built, check pending | Monorepo, daemon, DB · OrbStack provider · Add project + folder · Locked-down mounts | VM sees only `/workspace` (`pnpm phase0:check` on the Mac) |
 | **1 · Mounted MVP** ✅ built, check pending | Stack auto-detect · VM bootstrap script · MCP server (channel-bound, no tokens) · Palette import/export · Approvals + audit log | Claude runs a host command (`pnpm phase1:check` on the Mac) |
 | 2 · Editor + worktrees ✅ built, check pending | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click (`pnpm phase2:check` on the Mac, then the extension by hand) |
-| 3 · Central login + Flutter | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and runs `flutter_build` / `flutter_run_once` on the host (`pnpm phase3:check` on the Mac) |
+| 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and runs `flutter_build` / `flutter_run_once` on the host (`pnpm phase3:check` on the Mac) |
 | 4 · Requests + more | Command requests · Isolated-mode sync · More VM providers · Signed palettes | AI proposes commands |
 
 Phases run in order; each closes when its "done when" check passes end to end on a real project.

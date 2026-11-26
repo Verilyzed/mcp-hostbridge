@@ -159,7 +159,7 @@ describe('editor support', () => {
     expect(r.value.worktree.id).toBe(worktreeId);
     expect(r.value.guestCwd).toBe('/workspace/src');
     expect(r.value.sandboxStatus).toBe('running');
-    expect(r.value.claudeArgv).toEqual(['attach', r.value.worktree.sandbox?.ref.name, '/workspace/src', 'dev', 'claude']);
+    expect(r.value.claudeArgv).toEqual(['attach', r.value.worktree.sandbox?.ref.name, '/workspace/src', 'dev', '/usr/local/bin/hostbridge-claude']);
   });
 
   it('starts a stopped sandbox and proves isolation again', async () => {

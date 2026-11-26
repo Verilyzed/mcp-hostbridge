@@ -35,7 +35,16 @@ For UI work, run `pnpm dev:web` as well and open the Vite URL. It proxies `/api`
 
 Without OrbStack (for example inside a Linux VM), start the daemon with a fake provider: `HB_PROVIDER=fake pnpm dev`. Its "sandboxes" run the relay locally; the daemon prints the socket to use with `HB_SOCKET=… node packages/guest/guest.js call list_commands`.
 
+**Claude login:** under Settings, paste the token from `claude setup-token` (Claude subscription) or an Anthropic API key once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
+
 ## "Done when" checks
+
+Phase 3, with the daemon running and a Claude login saved under Settings:
+
+```sh
+pnpm phase3:check              # throwaway Flutter project: Claude answers in a fresh sandbox without logging in; flutter_devices over MCP if flutter is installed
+pnpm phase3:check --keep       # keep it, then try the printed hostbridge-claude command
+```
 
 Phase 2, with the daemon running:
 

@@ -50,7 +50,7 @@ describe('worktree lifecycle over HTTP (real git, fake sandboxes)', () => {
       guestCwd: '/workspace',
       worktree: { branch: 'feature/login', state: 'ready', gitCommonDir: join(repo, '.git') },
     });
-    expect(lookup.json().claudeArgv.at(-1)).toBe('claude');
+    expect(lookup.json().claudeArgv.at(-1)).toBe('/usr/local/bin/hostbridge-claude');
 
     writeFileSync(join(path, 'wip.txt'), 'unsaved work\n');
     const preview = await app.inject({ method: 'GET', url: `/api/worktrees/${wt.json().id}/delete-preview`, headers });

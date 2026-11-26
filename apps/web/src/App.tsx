@@ -4,6 +4,7 @@ import { api } from './api';
 import { PalettesPage } from './PalettesPage';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
+import { SettingsPage } from './SettingsPage';
 import { Argv, Chip, ErrorText, time } from './ui';
 
 const EVENTS = [
@@ -14,6 +15,7 @@ const EVENTS = [
   'SandboxIsolationChecked',
   'ProjectConfigChanged',
   'PaletteLibraryChanged',
+  'ClaudeLoginChanged',
   'ApprovalRequested',
   'ApprovalDecided',
   'CommandRunStarted',
@@ -31,11 +33,12 @@ function useLiveUpdates() {
   }, [qc]);
 }
 
-type Route = { page: 'projects' } | { page: 'project'; id: string } | { page: 'palettes' };
+type Route = { page: 'projects' } | { page: 'project'; id: string } | { page: 'palettes' } | { page: 'settings' };
 function parseHash(): Route {
   const [, page, id] = location.hash.split('/');
   if (page === 'project' && id) return { page: 'project', id };
   if (page === 'palettes') return { page: 'palettes' };
+  if (page === 'settings') return { page: 'settings' };
   return { page: 'projects' };
 }
 function useRoute(): Route {
@@ -61,11 +64,14 @@ export function App() {
             HostBridge
           </a>
           <nav>
-            <a href="#/" aria-current={route.page !== 'palettes' ? 'page' : undefined}>
+            <a href="#/" aria-current={route.page === 'projects' || route.page === 'project' ? 'page' : undefined}>
               Projects
             </a>
             <a href="#/palettes" aria-current={route.page === 'palettes' ? 'page' : undefined}>
               Palettes
+            </a>
+            <a href="#/settings" aria-current={route.page === 'settings' ? 'page' : undefined}>
+              Settings
             </a>
           </nav>
           {provider.data && (
@@ -80,6 +86,7 @@ export function App() {
         {route.page === 'projects' && <ProjectsPage provider={provider.data} />}
         {route.page === 'project' && <ProjectPage id={route.id} />}
         {route.page === 'palettes' && <PalettesPage />}
+        {route.page === 'settings' && <SettingsPage />}
       </main>
     </>
   );

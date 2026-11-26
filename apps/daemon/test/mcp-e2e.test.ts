@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -188,3 +188,75 @@ describe('agent -> host over the relay', () => {
   });
 });
 
+
+describe('hostbridge-claude: shared Claude login over the relay', () => {
+  const OAUTH = 'sk-ant-oat01-e2e-token-abcdefghijklmnopqrstuvwxyz';
+  let home: string;
+  let bin: string;
+
+  beforeAll(() => {
+    home = join(env.dir, 'guest-home');
+    bin = join(env.dir, 'guest-bin');
+    mkdirSync(home);
+    mkdirSync(bin);
+    // Stand-in for Claude Code: prints what it was started with.
+    writeFileSync(
+      join(bin, 'claude'),
+      '#!/bin/sh\nprintf "oauth=%s\\napikey=%s\\nargs=%s\\n" "$CLAUDE_CODE_OAUTH_TOKEN" "$ANTHROPIC_API_KEY" "$*"\nexit 7\n',
+    );
+    chmodSync(join(bin, 'claude'), 0o755);
+  });
+
+  const launch = async (sock = socket) => {
+    try {
+      const r = await promisify(execFile)(process.execPath, [guest, 'claude', '--resume', 'x'], {
+        env: { ...baseEnv(), HOME: home, PATH: `${bin}:${process.env.PATH}`, HB_SOCKET: sock },
+      });
+      return { code: 0, stdout: r.stdout, stderr: r.stderr };
+    } catch (e) {
+      const x = e as { code: number; stdout: string; stderr: string };
+      return { code: x.code, stdout: x.stdout, stderr: x.stderr };
+    }
+  };
+
+  it('runs plain claude when no login is set, passing args and exit code through', async () => {
+    const r = await launch();
+    expect(r.code).toBe(7);
+    expect(r.stdout).toBe('oauth=\napikey=\nargs=--resume x\n');
+    expect(existsSync(join(home, '.claude.json'))).toBe(false);
+  });
+
+  it('starts claude with the host login in its environment and skips onboarding', async () => {
+    const set = await env.uc.setClaudeLogin({ secret: OAUTH });
+    expect(set.ok).toBe(true);
+    const r = await launch();
+    expect(r.stdout).toBe(`oauth=${OAUTH}\napikey=\nargs=--resume x\n`);
+    expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({ hasCompletedOnboarding: true });
+  });
+
+  it('pre-approves an API key and keeps existing settings', async () => {
+    const key = 'sk-ant-api03-e2e-key-abcdefghijklmnopqrstuvwxyz0123';
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ theme: 'dark', hasCompletedOnboarding: true }));
+    await env.uc.setClaudeLogin({ secret: key });
+    const r = await launch();
+    expect(r.stdout).toBe(`oauth=\napikey=${key}\nargs=--resume x\n`);
+    expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({
+      theme: 'dark',
+      hasCompletedOnboarding: true,
+      customApiKeyResponses: { approved: [key.slice(-20)] },
+    });
+  });
+
+  it('falls back to plain claude when the relay is not running', async () => {
+    const r = await launch(join(env.dir, 'missing.sock'));
+    expect(r.stdout).toBe('oauth=\napikey=\nargs=--resume x\n');
+    expect(r.stderr).toMatch(/relay is not running/);
+  });
+
+  it('keeps MCP sessions working next to credential requests', async () => {
+    await env.uc.clearClaudeLogin();
+    const client = await connectClient();
+    expect((await client.listTools()).tools.length).toBeGreaterThan(0);
+    await client.close();
+  });
+});
