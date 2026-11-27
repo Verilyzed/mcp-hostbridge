@@ -195,3 +195,12 @@ td:first-child { min-width: 240px; }
 .source { display: grid; gap: 8px; padding-block: 8px; border-bottom: 1px solid var(--line); }
 input.grow { flex: 1; min-width: 220px; }
 #new-branch { min-width: 240px; }
+
+/* Command requests */
+.request textarea { margin-top: 8px; }
+.reason { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line); background: var(--sunken); border-radius: 0 6px 6px 0; }
+.reason p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.risks { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; font-size: 14px; }
+.risk-high { color: var(--bad); }
+.risk-medium { color: var(--warn); }
+.request details summary { cursor: pointer; font-size: 14px; }

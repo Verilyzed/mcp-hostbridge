@@ -13,6 +13,8 @@ export const projects = sqliteTable('projects', {
   /** The accepted .hostbridge/project.json. */
   config: text('config', { mode: 'json' }).notNull().default(sql`'{}'`),
   configHash: text('config_hash'),
+  /** Sandboxes get the host's Claude login (phase 3); false = log in per VM. */
+  sharedClaudeLogin: integer('shared_claude_login', { mode: 'boolean' }).notNull().default(true),
   createdAt: text('created_at').notNull(),
 });
 
@@ -107,6 +109,33 @@ export const approvals = sqliteTable(
     decidedAt: text('decided_at'),
   },
   (t) => [index('approvals_status').on(t.status)],
+);
+
+/** Commands the agent asked for (request_command). No foreign key: kept as audit. */
+export const commandRequests = sqliteTable(
+  'command_requests',
+  {
+    id: text('id').primaryKey(),
+    projectId: text('project_id').notNull(),
+    worktreeId: text('worktree_id').notNull(),
+    proposed: text('proposed', { mode: 'json' }).notNull(),
+    approved: text('approved', { mode: 'json' }),
+    reason: text('reason').notNull(),
+    args: text('args', { mode: 'json' }).notNull(),
+    preview: text('preview', { mode: 'json' }).notNull(),
+    risks: text('risks', { mode: 'json' }).notNull(),
+    status: text('status').notNull(),
+    decisionNote: text('decision_note'),
+    runId: text('run_id'),
+    createdAt: text('created_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    decidedAt: text('decided_at'),
+  },
+  (t) => [
+    index('command_requests_status').on(t.status),
+    index('command_requests_project').on(t.projectId, t.createdAt),
+    index('command_requests_worktree').on(t.worktreeId, t.createdAt),
+  ],
 );
 
 export const marketplaceSources = sqliteTable('marketplace_sources', {

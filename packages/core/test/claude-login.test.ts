@@ -24,11 +24,15 @@ describe('Claude login', () => {
   });
 
   it('hands the credential to a sandbox and records that it did', async () => {
-    const { uc, events } = harness();
+    const { uc, events, tasks } = harness();
+    const added = await uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
+    await tasks.idle();
+    if (!added.ok) throw new Error(added.error.message);
+    const ctx = { projectId: added.value.id, worktreeId: added.value.worktrees[0]?.id ?? '' };
     await uc.setClaudeLogin({ secret: API_KEY });
     expect(await uc.claudeCredentialFor(ctx)).toEqual({ kind: 'apiKey', secret: API_KEY });
     const issued = events.find((e) => e.type === 'ClaudeCredentialIssued');
-    expect(issued).toMatchObject({ projectId: 'prj_1', worktreeId: 'wt_1' });
+    expect(issued).toMatchObject(ctx);
     expect(JSON.stringify(issued)).not.toContain(API_KEY);
   });
 

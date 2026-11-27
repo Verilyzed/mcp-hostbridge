@@ -18,6 +18,8 @@ export const Project = z.object({
   config: ProjectConfig,
   /** Hash of the file text the user accepted; null while no file exists. */
   configHash: z.string().nullable(),
+  /** Sandboxes start Claude with the host's shared login; false = log in per VM. Local, not in project.json. */
+  sharedClaudeLogin: z.boolean(),
   createdAt: z.string(),
 });
 export type Project = z.infer<typeof Project>;

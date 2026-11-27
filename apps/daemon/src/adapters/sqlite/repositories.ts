@@ -1,6 +1,8 @@
 import {
   ApprovalRequest,
   type ApprovalRepository,
+  CommandRequest,
+  type CommandRequestRepository,
   CommandRun,
   type CommandRunRepository,
   IsolationReport,
@@ -19,9 +21,9 @@ import {
   type Worktree,
   type WorktreeRepository,
 } from '@hostbridge/core';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import type { Db } from './db';
-import { approvals, commandRuns, marketplaceSources, palettes, projects, sandboxes, worktrees } from './schema';
+import { approvals, commandRequests, commandRuns, marketplaceSources, palettes, projects, sandboxes, worktrees } from './schema';
 
 type ProjectRow = typeof projects.$inferSelect;
 const emptyStack: StackInfo = { stacks: [], suggestedPalettes: [], aptPackages: [] };
@@ -196,5 +198,36 @@ export class SqliteSources implements SourceRepository {
   }
   async delete(id: string) {
     await this.db.delete(marketplaceSources).where(eq(marketplaceSources.id, id));
+  }
+}
+
+export class SqliteRequests implements CommandRequestRepository {
+  constructor(private readonly db: Db) {}
+  async save(request: CommandRequest) {
+    await this.db.insert(commandRequests).values(request).onConflictDoUpdate({ target: commandRequests.id, set: request });
+  }
+  async get(id: string) {
+    const row = (await this.db.select().from(commandRequests).where(eq(commandRequests.id, id)))[0];
+    return row ? CommandRequest.parse(row) : null;
+  }
+  async listPending() {
+    const rows = await this.db.select().from(commandRequests).where(eq(commandRequests.status, 'pending'));
+    return rows.map((r) => CommandRequest.parse(r));
+  }
+  async listByProject(projectId: string, limit: number) {
+    const rows = await this.db
+      .select()
+      .from(commandRequests)
+      .where(eq(commandRequests.projectId, projectId))
+      .orderBy(desc(commandRequests.createdAt))
+      .limit(limit);
+    return rows.map((r) => CommandRequest.parse(r));
+  }
+  async countSince(worktreeId: string, sinceIso: string) {
+    const rows = await this.db
+      .select({ id: commandRequests.id })
+      .from(commandRequests)
+      .where(and(eq(commandRequests.worktreeId, worktreeId), gte(commandRequests.createdAt, sinceIso)));
+    return rows.length;
   }
 }

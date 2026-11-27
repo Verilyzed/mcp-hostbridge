@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { Approval, COMMAND_ID, PALETTE_ID, ParamValue } from './palette';
+import { Approval, COMMAND_ID, CommandSpec, PALETTE_ID, ParamValue } from './palette';
+
+/** Pseudo palette id of commands stored in the project file itself. */
+export const PROJECT_COMMANDS = 'project';
 
 export const PROJECT_CONFIG_FILE = '.hostbridge/project.json';
 
@@ -27,6 +30,8 @@ export const ProjectConfig = z
     overrides: z
       .record(z.string().regex(COMMAND_ID), CommandOverride)
       .default({}),
+    /** Commands approved "always" from a command request (or written by hand); checked like palette commands. */
+    commands: z.array(CommandSpec).max(100).default([]),
     mcp: z
       .object({
         /** Also expose each enabled command as its own MCP tool. */

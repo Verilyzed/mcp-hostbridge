@@ -2,6 +2,7 @@ import type { EventBus } from '../events/bus';
 import type { FolderPicker, HostFolderInspector, ProjectConfigStore } from '../ports/host-folder';
 import type {
   ApprovalRepository,
+  CommandRequestRepository,
   CommandRunRepository,
   PaletteRepository,
   ProjectRepository,
@@ -44,6 +45,7 @@ export interface CoreDeps {
   palettes: PaletteRepository;
   runs: CommandRunRepository;
   approvals: ApprovalRepository;
+  requests: CommandRequestRepository;
   /** Runs approved commands on the host. */
   runner: ProcessRunner;
   timers: Timers;

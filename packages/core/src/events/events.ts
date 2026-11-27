@@ -1,4 +1,5 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
+import type { CommandRequest } from '../domain/command-request';
 import type { IsolationReport } from '../domain/sandbox';
 import type { WorktreeState } from '../domain/worktree';
 
@@ -31,6 +32,8 @@ export type DomainEvent =
   | { type: 'ClaudeCredentialIssued'; at: string; projectId: string; worktreeId: string }
   | { type: 'ApprovalRequested'; at: string; projectId: string; approval: ApprovalRequest }
   | { type: 'ApprovalDecided'; at: string; projectId: string; approval: ApprovalRequest }
+  | { type: 'CommandRequested'; at: string; projectId: string; request: CommandRequest }
+  | { type: 'CommandRequestDecided'; at: string; projectId: string; request: CommandRequest }
   | { type: 'CommandRunStarted'; at: string; projectId: string; runId: string; commandId: string }
   | {
       type: 'CommandRunFinished';

@@ -1,4 +1,5 @@
-import type { CommandSpec, ParamSpec } from '../domain/palette';
+import { type CommandSpec, type ParamSpec, parseCommandSpec } from '../domain/palette';
+import { PROJECT_COMMANDS } from '../domain/project-config';
 import type { Project } from '../domain/project';
 import { type EffectiveCommand } from '../policy/command-policy';
 import type { CoreDeps } from './deps';
@@ -37,6 +38,28 @@ export async function resolveCommands(deps: CoreDeps, project: Project): Promise
       });
     }
   }
+  project.config.commands.forEach((raw, i) => {
+    const checked = parseCommandSpec(raw);
+    if (!checked.ok) {
+      problems.push(`Project command ${raw.id ?? `#${i + 1}`} is ignored: ${checked.issues.map((x) => `${x.path || 'command'}: ${x.message}`).join('; ')}`);
+      return;
+    }
+    const spec = checked.spec;
+    const owner = taken.get(spec.id);
+    if (owner) {
+      problems.push(`Project command ${spec.id} is ignored: ${owner} already provides it`);
+      return;
+    }
+    taken.set(spec.id, PROJECT_COMMANDS);
+    const override = project.config.overrides[spec.id] ?? {};
+    commands.push({
+      spec: applyOverride(spec, override.approval, override.defaults),
+      paletteId: PROJECT_COMMANDS,
+      paletteVersion: '-',
+      disabled: override.disabled === true,
+      requiresOs: null,
+    });
+  });
   return { commands, problems };
 }
 

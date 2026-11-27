@@ -2,6 +2,7 @@ import { type CommandInfo, type CommandRun, diffPalettes, type ProjectView, type
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, type StoredPalette } from './api';
+import { RequestStatus } from './Requests';
 import { Argv, Chip, ConfirmButton, CopyText, ErrorText, PolicyChip, time } from './ui';
 
 const stateTone = { ready: 'ok', creating: 'warn', deleting: 'warn', failed: 'bad' } as const;
@@ -53,6 +54,8 @@ export function ProjectPage({ id }: { id: string }) {
       <WorktreesSection project={p} />
       <CommandsPanel project={p} />
       <PalettesPanel project={p} />
+      <ClaudeLoginPanel project={p} />
+      <RequestHistory projectId={p.id} />
       <AuditLog projectId={p.id} />
     </div>
   );
@@ -392,7 +395,7 @@ function CommandsPanel({ project: p }: { project: ProjectView }) {
           {m}
         </p>
       ))}
-      {commands.data?.commands.length === 0 && <p className="muted">No commands yet. Install a palette below.</p>}
+      {commands.data?.commands.length === 0 && <p className="muted">No commands yet. Install a palette below, or let Claude ask for one (request_command).</p>}
       {(commands.data?.commands.length ?? 0) > 0 && (
         <div className="table-wrap">
           <table>
@@ -443,6 +446,11 @@ function CommandRow({
     mutationFn: (next: import('@hostbridge/core').CommandOverride | null) => api.setOverride(projectId, c.id, next),
     onSettled: () => qc.invalidateQueries(),
   });
+  const remove = useMutation({
+    mutationFn: () => api.removeProjectCommand(projectId, c.id),
+    onSettled: () => qc.invalidateQueries(),
+  });
+  const own = c.paletteId === 'project';
   const update = (patch: Partial<import('@hostbridge/core').CommandOverride>) => {
     const next = { ...(override ?? {}), ...patch };
     for (const k of Object.keys(next) as (keyof typeof next)[]) if (next[k] === undefined) delete next[k];
@@ -451,10 +459,19 @@ function CommandRow({
   return (
     <tr>
       <td>
-        <strong>{c.id}</strong> <span className="muted small">{c.paletteId}</span>
+        <strong>{c.id}</strong>{' '}
+        <span className="muted small">{own ? 'project command (from a request)' : c.paletteId}</span>
         <div className="muted small">{c.description}</div>
         <Argv argv={c.exec} />
-        {save.error && <ErrorText error={save.error} />}
+        {own && (
+          <ConfirmButton
+            label="Remove"
+            confirm={`Remove ${c.id} from the project?`}
+            disabled={locked || remove.isPending}
+            onConfirm={() => remove.mutate()}
+          />
+        )}
+        <ErrorText error={save.error ?? remove.error} />
       </td>
       <td>
         <PolicyChip decision={c.policy.decision} reason={c.policy.reason} />
@@ -467,7 +484,7 @@ function CommandRow({
           disabled={locked || save.isPending}
           onChange={(e) => update({ approval: (e.target.value || undefined) as never })}
         >
-          <option value="">Palette default</option>
+          <option value="">{own ? 'As approved' : 'Palette default'}</option>
           <option value="auto">Run without asking</option>
           <option value="ask">Ask every time</option>
           <option value="deny">Never run</option>
@@ -621,6 +638,66 @@ const decisionTone: Record<CommandRun['decision'], string> = {
   'policy-deny': 'bad',
   pending: 'warn',
 };
+
+function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
+  const qc = useQueryClient();
+  const login = useQuery({ queryKey: ['claude-login'], queryFn: api.claudeLogin });
+  const set = useMutation({ mutationFn: (shared: boolean) => api.setSharedLogin(p.id, shared), onSettled: () => qc.invalidateQueries() });
+  return (
+    <section className="panel">
+      <h2>Claude login</h2>
+      <label className="toggle" htmlFor="shared-login">
+        <input
+          id="shared-login"
+          type="checkbox"
+          checked={p.sharedClaudeLogin}
+          disabled={set.isPending}
+          onChange={(e) => set.mutate(e.target.checked)}
+        />
+        Sandboxes of this project start Claude with the shared login
+      </label>
+      <p className="muted small">
+        {!login.data?.configured
+          ? 'No shared login is saved yet; set one under Settings.'
+          : p.sharedClaudeLogin
+            ? 'Turn this off to log in separately inside each sandbox of this project (takes effect on the next Claude start).'
+            : 'Each sandbox asks for its own login when Claude starts.'}{' '}
+        <a href="#/settings">Settings</a>
+      </p>
+      <ErrorText error={set.error} />
+    </section>
+  );
+}
+
+function RequestHistory({ projectId }: { projectId: string }) {
+  const requests = useQuery({ queryKey: ['requests', projectId], queryFn: () => api.projectRequests(projectId) });
+  if (!requests.data?.length) return null;
+  return (
+    <section className="panel">
+      <h2>Command requests</h2>
+      <p className="muted small">Commands Claude asked for that no palette offered.</p>
+      <ul className="library">
+        {requests.data.map((r) => (
+          <li key={r.id}>
+            <div>
+              <strong>{r.proposed.id}</strong> <RequestStatus status={r.status} />{' '}
+              <span className="muted small">{time(r.createdAt)}</span>
+              <div className="small">{r.reason}</div>
+              <Argv argv={r.preview} />
+              {r.approved && JSON.stringify(r.approved.exec) !== JSON.stringify(r.proposed.exec) && (
+                <div className="small">
+                  <span className="muted">Approved as</span> <Argv argv={r.approved.exec} />
+                </div>
+              )}
+              {r.decisionNote && <div className="muted small">Your reason: {r.decisionNote}</div>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      <ErrorText error={requests.error} />
+    </section>
+  );
+}
 
 function AuditLog({ projectId }: { projectId: string }) {
   const runs = useQuery({ queryKey: ['runs', projectId], queryFn: () => api.runs(projectId) });

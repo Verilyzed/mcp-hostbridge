@@ -157,6 +157,16 @@ export function parsePalette(raw: unknown): { ok: true; palette: Palette } | { o
   return issues.length ? { ok: false, issues } : { ok: true, palette };
 }
 
+/**
+ * Checks one command by the same rules as a palette file (used for project
+ * commands and command requests). Issue paths are relative to the command.
+ */
+export function parseCommandSpec(raw: unknown): { ok: true; spec: CommandSpec } | { ok: false; issues: PaletteIssue[] } {
+  const r = parsePalette({ schemaVersion: PALETTE_SCHEMA_VERSION, id: 'project', name: 'Project', version: '0.0.0', commands: [raw] });
+  if (r.ok) return { ok: true, spec: r.palette.commands[0] as CommandSpec };
+  return { ok: false, issues: r.issues.map((i) => ({ ...i, path: i.path.replace(/^commands\.0\.?/, '') })) };
+}
+
 function paramSpecIssues(spec: ParamSpec): string[] {
   const issues: string[] = [];
   if (spec.type === 'string' && !spec.enum && !spec.pattern && !spec.unconstrained) {

@@ -1,10 +1,13 @@
 import type { EventBus, ProcessRunner } from '@hostbridge/core';
 
-/** macOS notification when a command waits for approval. Text is passed as argv, never as script. */
+/** macOS notification when a command or a command request waits for the user. Text is passed as argv, never as script. */
 export function notifyApprovals(events: EventBus, runner: ProcessRunner, uiUrl: string) {
   return events.subscribe((e) => {
-    if (e.type !== 'ApprovalRequested') return;
-    const body = `${e.approval.commandId}: ${e.approval.argv.join(' ')}`.slice(0, 200);
+    let body: string;
+    if (e.type === 'ApprovalRequested') body = `${e.approval.commandId}: ${e.approval.argv.join(' ')}`;
+    else if (e.type === 'CommandRequested') body = `New command requested: ${e.request.preview.join(' ')}`;
+    else return;
+    body = body.slice(0, 200);
     void runner
       .run(
         [

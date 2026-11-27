@@ -35,9 +35,20 @@ For UI work, run `pnpm dev:web` as well and open the Vite URL. It proxies `/api`
 
 Without OrbStack (for example inside a Linux VM), start the daemon with a fake provider: `HB_PROVIDER=fake pnpm dev`. Its "sandboxes" run the relay locally; the daemon prints the socket to use with `HB_SOCKET=… node packages/guest/guest.js call list_commands`.
 
-**Claude login:** under Settings, paste the token from `claude setup-token` (Claude subscription) or an Anthropic API key once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
+**Command requests:** when Claude needs a host command no palette offers, it asks with `request_command`. The request appears at the top of the web UI (and as a macOS notification) with Claude's reason and risk hints; run it once, keep it as a project command (saved in `.hostbridge/project.json`), edit it first, or deny it.
+
+**Claude login:** under Settings, click *Sign in with Claude subscription* (or paste a token from `claude setup-token`, or an Anthropic API key) once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
 
 ## "Done when" checks
+
+Phase 4, with the daemon running:
+
+```sh
+pnpm phase4:check              # throwaway project: the agent requests host commands from inside the sandbox; run once, keep, deny
+pnpm phase4:check --keep       # keep it to look at the request history in the web UI
+```
+
+Then by hand: Settings → *Sign in with Claude subscription*.
 
 Phase 3, with the daemon running and a Claude login saved under Settings:
 

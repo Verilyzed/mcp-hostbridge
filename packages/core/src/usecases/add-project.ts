@@ -53,6 +53,7 @@ export function addProject(deps: CoreDeps) {
       // An existing .hostbridge/project.json is not trusted until the user reviews it.
       config: emptyProjectConfig(),
       configHash: null,
+      sharedClaudeLogin: true,
       createdAt: now,
     };
     const worktree: Worktree = {

@@ -1,5 +1,5 @@
 import { errors, type DomainError } from '../domain/errors';
-import { diffPalettes, type PaletteDiff } from '../domain/palette';
+import { type CommandSpec, diffPalettes, type PaletteDiff } from '../domain/palette';
 import type { Project } from '../domain/project';
 import {
   type CommandOverride,
@@ -177,6 +177,22 @@ export function projectConfigUseCases(deps: CoreDeps) {
       return update(projectId, (config) => {
         if (override === null || Object.keys(override).length === 0) delete config.overrides[commandId];
         else config.overrides[commandId] = override;
+        return ok(config);
+      });
+    },
+
+    /** Adds (or replaces) a project command; the spec must already be checked with parseCommandSpec. */
+    saveProjectCommand(projectId: string, spec: CommandSpec) {
+      return update(projectId, (config) => {
+        config.commands = [...config.commands.filter((c) => c.id !== spec.id), spec];
+        return ok(config);
+      });
+    },
+
+    removeProjectCommand(projectId: string, commandId: string) {
+      return update(projectId, (config) => {
+        config.commands = config.commands.filter((c) => c.id !== commandId);
+        delete config.overrides[commandId];
         return ok(config);
       });
     },

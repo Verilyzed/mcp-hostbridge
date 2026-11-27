@@ -12,7 +12,8 @@ export function toolError(error: DomainError): CallToolResult {
   const hints: Partial<Record<DomainError['code'], string>> = {
     CommandNotAllowed: 'Call list_commands to see what this project allows.',
     ApprovalDenied: 'Do not retry the same command unless the user asks you to.',
-    InvalidArguments: 'Check the command input schema from list_commands.',
+    InvalidArguments: 'Check the command input schema from list_commands (or the request_command format).',
+    RequestLimit: 'Wait for the user, or ask them directly in the conversation.',
   };
   const hint = hints[error.code];
   return text(`${error.code}: ${error.message}${hint ? `\n${hint}` : ''}`, true);
@@ -51,6 +52,36 @@ const BUILTIN_TOOLS = [
         limit: { type: 'integer', minimum: 1, maximum: 100000, default: 50000 },
       },
       required: ['runId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'request_command',
+    description:
+      "Ask the user to allow a host command that list_commands does not offer, and run it once approved. Propose it like a palette command: exec is an argv template (no shell; {{name}} placeholders fill one argument each) and every string param needs an enum or pattern; type \"path\" params must stay inside the project. The user may approve it once, approve it permanently (it then appears in list_commands), edit it, or deny it. Blocks until the user decides. Only one request at a time; never use it to get around a denial.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$', description: 'Command id, e.g. pod_install' },
+        description: { type: 'string', description: 'What the command does, one line' },
+        reason: { type: 'string', description: 'Why you need it now, for the user' },
+        exec: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          description: 'argv template, e.g. ["pod", "install", "--project-directory={{dir}}"]',
+        },
+        params: {
+          type: 'object',
+          description:
+            'Param specs by name: {"type": "string"|"integer"|"boolean"|"path", "enum"?: [...], "pattern"?: "...", "minimum"?, "maximum"?, "default"?, "description"?}',
+          additionalProperties: { type: 'object' },
+        },
+        cwd: { type: 'string', description: 'Working folder relative to the project root (default: the root)' },
+        timeoutSec: { type: 'integer', minimum: 1, maximum: 7200 },
+        args: { type: 'object', description: 'Arguments for this run', additionalProperties: true },
+      },
+      required: ['id', 'description', 'reason', 'exec'],
       additionalProperties: false,
     },
   },
@@ -120,6 +151,12 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
         const limit = Number.isInteger(args.limit) ? (args.limit as number) : 50_000;
         const r = await uc.getCommandLog(ctx, args.runId, stream, offset, limit);
         return r.ok ? text(r.value) : toolError(r.error);
+      }
+      case 'request_command': {
+        const r = await uc.requestCommand(ctx, args);
+        if (!r.ok) return toolError(r.error);
+        const { result, ...about } = r.value;
+        return text({ ...about, ...result }, result.exitCode !== 0);
       }
       case 'get_project_config': {
         const r = await uc.agentProjectConfig(ctx);

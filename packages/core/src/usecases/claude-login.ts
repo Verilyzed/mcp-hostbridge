@@ -54,8 +54,19 @@ export function claudeLoginUseCases(deps: CoreDeps) {
       deps.events.publish({ type: 'ClaudeLoginChanged', configured: false, at: deps.clock.now().toISOString() });
     },
 
+    /** Per project: false makes its sandboxes ask for their own login again. */
+    async setSharedClaudeLogin(projectId: string, enabled: boolean): Promise<Result<{ sharedClaudeLogin: boolean }, DomainError>> {
+      const project = await deps.projects.get(projectId);
+      if (!project) return err(errors.projectNotFound(projectId));
+      await deps.projects.save({ ...project, sharedClaudeLogin: enabled });
+      deps.events.publish({ type: 'ProjectConfigChanged', at: deps.clock.now().toISOString(), projectId });
+      return ok({ sharedClaudeLogin: enabled });
+    },
+
     /** Called only for a request that arrived on this worktree's relay channel. */
     async claudeCredentialFor(ctx: AgentContext): Promise<ClaudeCredential | null> {
+      const project = await deps.projects.get(ctx.projectId);
+      if (!project?.sharedClaudeLogin) return null;
       const login = await read();
       if (!login) return null;
       deps.events.publish({

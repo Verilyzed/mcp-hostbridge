@@ -1,5 +1,6 @@
 export * from './domain/audit';
 export * from './domain/claude-login';
+export * from './domain/command-request';
 export * from './domain/errors';
 export * from './domain/marketplace';
 export * from './domain/palette';
@@ -27,6 +28,7 @@ export type { AgentTarget } from './usecases/agent-channel';
 export type { AgentContext, CommandInfo, RunResult } from './usecases/commands';
 export type { CoreDeps, CoreSettings } from './usecases/deps';
 export type { PaletteUpdate } from './usecases/marketplace';
+export { MAX_REQUESTS_PER_HOUR, REQUESTED_COMMAND, type RequestOutcome } from './usecases/command-requests';
 export { type DeleteOptions, type DeletePreview, type WorktreeLookup, worktreeFolder } from './usecases/worktrees';
 export { paramsJsonSchema } from './usecases/effective-commands';
 export type { PalettePreview } from './usecases/palettes';

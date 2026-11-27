@@ -32,7 +32,9 @@ export type DomainError =
   | { code: 'WorktreeDirty'; message: string; worktreeId: string }
   | { code: 'WorktreeInUse'; message: string; worktreeId: string }
   | { code: 'SourceInvalid'; message: string }
-  | { code: 'SourceNotFound'; message: string; sourceId: string };
+  | { code: 'SourceNotFound'; message: string; sourceId: string }
+  | { code: 'RequestNotFound'; message: string; requestId: string }
+  | { code: 'RequestLimit'; message: string };
 
 export type DomainErrorCode = DomainError['code'];
 
@@ -167,6 +169,12 @@ export const errors = {
   }),
   worktreeInUse: (worktreeId: string, why: string): DomainError => ({ code: 'WorktreeInUse', message: why, worktreeId }),
   sourceInvalid: (message: string): DomainError => ({ code: 'SourceInvalid', message }),
+  requestNotFound: (requestId: string): DomainError => ({
+    code: 'RequestNotFound',
+    message: `Command request not found or already decided: ${requestId}`,
+    requestId,
+  }),
+  requestLimit: (message: string): DomainError => ({ code: 'RequestLimit', message }),
   sourceNotFound: (sourceId: string): DomainError => ({
     code: 'SourceNotFound',
     message: `Marketplace source not found: ${sourceId}`,

@@ -20,6 +20,7 @@ import {
   SqliteApprovals,
   SqlitePalettes,
   SqliteProjects,
+  SqliteRequests,
   SqliteRuns,
   SqliteSandboxes,
   SqliteSources,
@@ -49,6 +50,7 @@ export async function daemonDeps(
     palettes: new SqlitePalettes(db),
     runs: new SqliteRuns(db),
     approvals: new SqliteApprovals(db),
+    requests: new SqliteRequests(db),
     provider,
     folders: opts.realFolders
       ? new NodeFolderInspector()

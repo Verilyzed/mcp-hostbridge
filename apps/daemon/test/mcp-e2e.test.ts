@@ -86,7 +86,7 @@ describe('agent -> host over the relay', () => {
   it('lists the HostBridge tools', async () => {
     const client = await connectClient();
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(['list_commands', 'run_command', 'get_command_log', 'get_project_config']);
+    expect(tools).toEqual(['list_commands', 'run_command', 'get_command_log', 'request_command', 'get_project_config']);
     const commands = JSON.parse(textOf(await client.callTool({ name: 'list_commands', arguments: {} })));
     expect(commands.map((c: { id: string }) => c.id)).toEqual(['host_info', 'host_echo']);
     await client.close();
@@ -188,6 +188,46 @@ describe('agent -> host over the relay', () => {
   });
 });
 
+
+describe('request_command over MCP', () => {
+  it('blocks until the user approves "always", runs it, and lists it afterwards', async () => {
+    const client = await connectClient();
+    const call = client.callTool({
+      name: 'request_command',
+      arguments: {
+        id: 'host_date',
+        description: 'Print the host date',
+        reason: 'I need the host time zone',
+        exec: ['date', '+%Z'],
+      },
+    });
+    const [request] = await until(async () => {
+      const list = await env.uc.listPendingRequests();
+      return list.length ? list : undefined;
+    });
+    expect(request?.preview).toEqual(['date', '+%Z']);
+    const decided = await env.uc.decideCommandRequest(request?.id ?? '', { decision: 'always' });
+    expect(decided.ok).toBe(true);
+    const r = JSON.parse(textOf(await call));
+    expect(r).toMatchObject({ decision: 'always', savedAsProjectCommand: true, exitCode: 0 });
+    const commands = JSON.parse(textOf(await client.callTool({ name: 'list_commands', arguments: {} })));
+    expect(commands.map((c: { id: string }) => c.id)).toContain('host_date');
+    await env.uc.removeProjectCommand(projectId, 'host_date');
+    await client.close();
+  });
+
+  it('returns validation problems as a tool error without asking the user', async () => {
+    const client = await connectClient();
+    const r = await client.callTool({
+      name: 'request_command',
+      arguments: { id: 'bad', description: 'x', reason: 'y', exec: ['sh', '-c', '{{s}}'], params: { s: { type: 'string' } } },
+    });
+    expect(r.isError).toBe(true);
+    expect(textOf(r)).toMatch(/InvalidArguments.*enum, pattern/);
+    expect(await env.uc.listPendingRequests()).toEqual([]);
+    await client.close();
+  });
+});
 
 describe('hostbridge-claude: shared Claude login over the relay', () => {
   const OAUTH = 'sk-ant-oat01-e2e-token-abcdefghijklmnopqrstuvwxyz';

@@ -18,7 +18,8 @@
     "phase0:check": "tsx scripts/phase0-check.ts",
     "phase1:check": "tsx scripts/phase1-check.ts",
     "phase2:check": "tsx scripts/phase2-check.ts",
-    "phase3:check": "tsx scripts/phase3-check.ts"
+    "phase3:check": "tsx scripts/phase3-check.ts",
+    "phase4:check": "tsx scripts/phase4-check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",

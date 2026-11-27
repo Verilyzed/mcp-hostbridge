@@ -1,6 +1,6 @@
 import type { ClaudeLoginKind } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from './api';
 import { Chip, ConfirmButton, ErrorText, time } from './ui';
 
@@ -61,6 +61,7 @@ function ClaudeLoginPanel() {
           <dd>{status.setAt ? time(status.setAt) : '–'}</dd>
         </dl>
       )}
+      <SignInButton configured={!!status?.configured} />
       <form
         className="form"
         onSubmit={(e) => {
@@ -68,10 +69,9 @@ function ClaudeLoginPanel() {
           if (secret.trim()) save.mutate();
         }}
       >
-        <label htmlFor="claude-secret">{status?.configured ? 'Replace with a new token or key' : 'Token or API key'}</label>
+        <label htmlFor="claude-secret">Or paste a token or API key</label>
         <p className="muted small">
-          With a Claude subscription, run <code>claude setup-token</code> in a terminal on this Mac and paste the token
-          it prints. With an Anthropic Console account, paste an API key.
+          A token from <code>claude setup-token</code> (run in a terminal on this Mac), or an Anthropic Console API key.
         </p>
         <div className="row wrap-row">
           <input
@@ -108,5 +108,84 @@ function ClaudeLoginPanel() {
       </p>
       <ErrorText error={login.error ?? save.error ?? clear.error} />
     </section>
+  );
+}
+
+/** Runs `claude setup-token` on the Mac; the browser opens and the token is saved without copying it. */
+function SignInButton({ configured }: { configured: boolean }) {
+  const qc = useQueryClient();
+  const [code, setCode] = useState('');
+  const flow = useQuery({
+    queryKey: ['sign-in'],
+    queryFn: api.signInStatus,
+    refetchInterval: (q) => (q.state.data?.state === 'running' ? 1000 : false),
+  });
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['sign-in'] });
+    qc.invalidateQueries({ queryKey: ['claude-login'] });
+  };
+  const start = useMutation({ mutationFn: api.startSignIn, onSettled: refresh });
+  const cancel = useMutation({ mutationFn: api.cancelSignIn, onSettled: refresh });
+  const submit = useMutation({ mutationFn: () => api.submitSignInCode(code), onSuccess: () => setCode(''), onSettled: refresh });
+  const s = flow.data;
+  const running = s?.state === 'running';
+  const finished = s?.state === 'done' ? s.startedAt : null;
+  useEffect(() => {
+    if (finished) qc.invalidateQueries({ queryKey: ['claude-login'] });
+  }, [finished, qc]);
+
+  return (
+    <div className="form">
+      <div className="row wrap-row">
+        <button type="button" className="primary" disabled={running || start.isPending} onClick={() => start.mutate()}>
+          {configured ? 'Sign in again with Claude subscription' : 'Sign in with Claude subscription'}
+        </button>
+        {running && (
+          <button type="button" className="ghost" onClick={() => cancel.mutate()}>
+            Cancel
+          </button>
+        )}
+      </div>
+      {running && (
+        <p className="muted small" aria-live="polite">
+          Waiting for the sign-in in your browser…
+          {s?.url && (
+            <>
+              {' '}
+              If no browser window opened,{' '}
+              <a href={s.url} target="_blank" rel="noreferrer noopener">
+                open the sign-in page
+              </a>
+              .
+            </>
+          )}
+        </p>
+      )}
+      {running && s?.needsCode && (
+        <form
+          className="row wrap-row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (code.trim()) submit.mutate();
+          }}
+        >
+          <input
+            aria-label="Code from the sign-in page"
+            placeholder="Paste the code from the sign-in page"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button type="submit" className="secondary" disabled={!code.trim() || submit.isPending}>
+            Continue
+          </button>
+        </form>
+      )}
+      {s?.state === 'done' && <p className="ok-text small">Signed in. Sandboxes use this login from their next Claude start.</p>}
+      {s?.state === 'failed' && s.error && <p className="error">{s.error}</p>}
+      {running && s?.error && <p className="error">{s.error}</p>}
+      <ErrorText error={flow.error ?? start.error ?? submit.error ?? cancel.error} />
+    </div>
   );
 }

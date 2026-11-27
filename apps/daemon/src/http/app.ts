@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import type { ClaudeSignIn } from '../adapters/claude-sign-in';
 import { join } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import { API_VERSION, type DomainEvent, type EventBus, type UseCases } from '@hostbridge/core';
@@ -16,6 +17,8 @@ export interface AppOptions {
   webRoot?: string;
   logger?: FastifyBaseLogger;
   channels?: () => ChannelStatus[];
+  /** `claude setup-token` on the host for the sign-in button; absent in tests. */
+  signIn?: Pick<ClaudeSignIn, 'status' | 'start' | 'submitCode' | 'cancel'>;
 }
 
 /** REST + SSE adapter. Handlers only parse input, call a use case and map the result. */
@@ -92,6 +95,26 @@ export async function buildApp(opts: AppOptions) {
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.get('/api/channels', async () => opts.channels?.() ?? []);
+
+  // --- Command requests (request_command) ------------------------------------
+  app.get('/api/requests', async () => uc.listPendingRequests());
+  app.get<P & { Querystring: { limit?: string } }>('/api/projects/:id/requests', async (req) =>
+    uc.listRequests(req.params.id, Number(req.query.limit) || 50),
+  );
+  app.post<P>('/api/requests/:id', async (req, reply) => {
+    const r = await uc.decideCommandRequest(req.params.id, req.body ?? {});
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.delete<{ Params: { id: string; commandId: string } }>('/api/projects/:id/commands/:commandId', async (req, reply) => {
+    const r = await uc.removeProjectCommand(req.params.id, req.params.commandId);
+    return r.ok ? reply.code(204).send() : sendDomainError(reply, r.error);
+  });
+  app.put<P>('/api/projects/:id/claude-login', async (req, reply) => {
+    const b = (req.body ?? {}) as { shared?: unknown };
+    if (typeof b.shared !== 'boolean') return sendProblem(reply, 400, 'InvalidArguments', '"shared" must be true or false');
+    const r = await uc.setSharedClaudeLogin(req.params.id, b.shared);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
 
   // --- Project configuration (.hostbridge/project.json) ---------------------
   app.get<P>('/api/projects/:id/config', async (req, reply) => {
@@ -243,6 +266,20 @@ export async function buildApp(opts: AppOptions) {
     await uc.clearClaudeLogin();
     return reply.code(204).send();
   });
+  const signIn = opts.signIn;
+  const idle = { state: 'idle', url: null, needsCode: false, error: null, startedAt: null };
+  app.get('/api/settings/claude-login/sign-in', async () => signIn?.status() ?? idle);
+  app.post('/api/settings/claude-login/sign-in', async (_req, reply) => {
+    if (!signIn) return sendProblem(reply, 501, 'NotSupported', 'Sign-in is not available in this daemon');
+    return signIn.start();
+  });
+  app.post('/api/settings/claude-login/sign-in/code', async (req, reply) => {
+    const b = (req.body ?? {}) as { code?: unknown };
+    if (!signIn) return sendProblem(reply, 501, 'NotSupported', 'Sign-in is not available in this daemon');
+    if (typeof b.code !== 'string') return sendProblem(reply, 400, 'InvalidArguments', '"code" is required');
+    return signIn.submitCode(b.code);
+  });
+  app.delete('/api/settings/claude-login/sign-in', async () => signIn?.cancel() ?? idle);
 
   app.get('/api/events', (req, reply) => {
     reply.hijack();

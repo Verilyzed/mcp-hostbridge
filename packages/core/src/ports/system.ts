@@ -4,7 +4,7 @@ export interface Clock {
 
 export interface IdGenerator {
   /** Returns a new unique id with the given prefix, e.g. `prj_…`. */
-  next(prefix: 'prj' | 'wt' | 'sbx' | 'run' | 'apr' | 'src'): string;
+  next(prefix: 'prj' | 'wt' | 'sbx' | 'run' | 'apr' | 'src' | 'req'): string;
 }
 
 export interface Timers {

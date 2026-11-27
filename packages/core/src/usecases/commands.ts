@@ -1,17 +1,14 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
 import { errors, type DomainError } from '../domain/errors';
-import { expandExec, valueProblem } from '../domain/palette';
 import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { decide, type EffectiveCommand, type PolicyDecision } from '../policy/command-policy';
 import type { CoreDeps } from './deps';
 import { paramsJsonSchema, resolveCommands } from './effective-commands';
+import { type AgentContext, createRunEngine, DecisionGate, type RunResult, tail } from './run-engine';
 
-/** Who is calling: bound by the channel the call arrived on, never claimed by the agent. */
-export interface AgentContext {
-  projectId: string;
-  worktreeId: string;
-}
+export type { AgentContext, RunResult } from './run-engine';
+
 
 export interface CommandInfo {
   id: string;
@@ -24,48 +21,11 @@ export interface CommandInfo {
   inputSchema: Record<string, unknown>;
 }
 
-export interface RunResult {
-  runId: string;
-  exitCode: number;
-  timedOut: boolean;
-  durationMs: number;
-  stdout: string;
-  stderr: string;
-  /** Output was cut for the reply; the full log is available via get_command_log. */
-  truncated: boolean;
-}
-
-const MAX_STORED = 1024 * 1024;
-const REPLY_STDOUT = 30_000;
-const REPLY_STDERR = 10_000;
-const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR'];
-
-const tail = (s: string, n: number) => (s.length > n ? s.slice(s.length - n) : s);
-
-/** Resolves approval waits; lives as long as the daemon. */
-class ApprovalGate {
-  readonly #waiting = new Map<string, (status: 'approved' | 'denied' | 'expired') => void>();
-  wait(id: string, ms: number, timers: CoreDeps['timers']): Promise<'approved' | 'denied' | 'expired'> {
-    return new Promise((resolve) => {
-      const cancel = timers.after(ms, () => this.settle(id, 'expired'));
-      this.#waiting.set(id, (status) => {
-        cancel();
-        resolve(status);
-      });
-    });
-  }
-  settle(id: string, status: 'approved' | 'denied' | 'expired'): boolean {
-    const resolve = this.#waiting.get(id);
-    if (!resolve) return false;
-    this.#waiting.delete(id);
-    resolve(status);
-    return true;
-  }
-}
 
 export function commandUseCases(deps: CoreDeps) {
-  const gate = new ApprovalGate();
-  const now = () => deps.clock.now().toISOString();
+  const gate = new DecisionGate();
+  const engine = createRunEngine(deps);
+  const now = engine.now;
 
   async function loadCommands(projectId: string) {
     const project = await deps.projects.get(projectId);
@@ -83,62 +43,6 @@ export function commandUseCases(deps: CoreDeps) {
     exec: c.spec.exec,
     inputSchema: paramsJsonSchema(c.spec),
   });
-
-  /** Binds and validates arguments, resolving path params inside the project root. */
-  async function bind(
-    root: string,
-    cmd: EffectiveCommand,
-    args: Record<string, unknown>,
-  ): Promise<Result<Record<string, string>, DomainError>> {
-    const issues: { path: string; message: string }[] = [];
-    const values: Record<string, string> = {};
-    for (const key of Object.keys(args)) {
-      if (!(key in cmd.spec.params)) issues.push({ path: key, message: 'unknown argument' });
-    }
-    for (const [name, spec] of Object.entries(cmd.spec.params)) {
-      const value = args[name] ?? spec.default;
-      if (value === undefined) {
-        issues.push({ path: name, message: 'is required' });
-        continue;
-      }
-      const problem = valueProblem(spec, value);
-      if (problem) {
-        issues.push({ path: name, message: problem });
-        continue;
-      }
-      if (spec.type === 'path') {
-        const raw = String(value);
-        const rel =
-          raw === WORKSPACE_GUEST_PATH ? '.' : raw.startsWith(`${WORKSPACE_GUEST_PATH}/`) ? raw.slice(WORKSPACE_GUEST_PATH.length + 1) : raw;
-        if (rel.startsWith('/')) {
-          issues.push({ path: name, message: 'must be relative to the project or under /workspace' });
-          continue;
-        }
-        const resolved = await deps.folders.resolveInside(root, rel);
-        if (!resolved) {
-          issues.push({ path: name, message: 'does not exist inside the project (symlinks may not leave it)' });
-          continue;
-        }
-        values[name] = resolved;
-      } else values[name] = String(value);
-    }
-    return issues.length ? err(errors.invalidArguments(issues)) : ok(values);
-  }
-
-  async function finishRun(run: CommandRun, patch: Partial<CommandRun>): Promise<CommandRun> {
-    const done = { ...run, ...patch };
-    await deps.runs.save(done);
-    deps.events.publish({
-      type: 'CommandRunFinished',
-      at: done.finishedAt ?? now(),
-      projectId: done.projectId,
-      runId: done.id,
-      commandId: done.commandId,
-      status: done.status,
-      exitCode: done.exitCode,
-    });
-    return done;
-  }
 
   return {
     /** For the UI: every command of the project with its policy decision. */
@@ -166,47 +70,17 @@ export function commandUseCases(deps: CoreDeps) {
       const cmd = loaded.commands.find((c) => c.spec.id === commandId);
       if (!cmd) return err(errors.commandNotAllowed(commandId, 'no such command in this project'));
 
-      const root = worktree.hostPath;
-      const base: CommandRun = {
-        id: deps.ids.next('run'),
-        projectId: ctx.projectId,
-        worktreeId: ctx.worktreeId,
-        branch: worktree.branch,
-        commandId,
-        paletteId: cmd.paletteId,
-        paletteVersion: cmd.paletteVersion,
-        args,
-        argv: [],
-        cwd: root,
-        decision: 'pending',
-        status: 'awaiting-approval',
-        exitCode: null,
-        stdout: '',
-        stderr: '',
-        truncated: false,
-        error: null,
-        startedAt: now(),
-        finishedAt: null,
-        durationMs: null,
-      };
-
+      const base = engine.newRun(ctx, worktree, cmd, args);
       const policy = decide(cmd, deps.settings.host);
       if (policy.decision === 'deny') {
-        await finishRun(base, { decision: 'policy-deny', status: 'denied', error: policy.reason, finishedAt: now() });
+        await engine.finishRun(base, { decision: 'policy-deny', status: 'denied', error: policy.reason, finishedAt: now() });
         return err(errors.commandNotAllowed(commandId, policy.reason));
       }
 
-      const bound = await bind(root, cmd, args);
-      if (!bound.ok) return bound;
-      const argv = expandExec(cmd.spec.exec, bound.value);
-      let cwd = root;
-      if (cmd.spec.cwd) {
-        const resolved = await deps.folders.resolveInside(root, cmd.spec.cwd);
-        if (!resolved) return err(errors.commandNotAllowed(commandId, `its cwd ${cmd.spec.cwd} is not inside the project`));
-        cwd = resolved;
-      }
-      let run: CommandRun = { ...base, argv, cwd };
-      await deps.runs.save(run);
+      const prepared = await engine.prepare(base, cmd, worktree.hostPath);
+      if (!prepared.ok) return prepared;
+      let run = prepared.value;
+      const { argv, cwd } = run;
 
       if (policy.decision === 'ask') {
         const approval: ApprovalRequest = {
@@ -234,54 +108,13 @@ export function commandUseCases(deps: CoreDeps) {
           deps.events.publish({ type: 'ApprovalDecided', at: now(), projectId: ctx.projectId, approval: expired });
         }
         if (status !== 'approved') {
-          await finishRun(run, { decision: status, status: 'denied', error: decided.reason, finishedAt: now() });
+          await engine.finishRun(run, { decision: status, status: 'denied', error: decided.reason, finishedAt: now() });
           return err(errors.approvalDenied(approval.id, status, decided.reason));
         }
         run = { ...run, decision: 'approved' };
       } else run = { ...run, decision: 'auto' };
 
-      run = { ...run, status: 'running', startedAt: now() };
-      await deps.runs.save(run);
-      deps.events.publish({ type: 'CommandRunStarted', at: run.startedAt, projectId: ctx.projectId, runId: run.id, commandId });
-
-      const env: Record<string, string> = { PATH: deps.settings.host.path };
-      for (const name of [...BASE_ENV, ...cmd.spec.env]) {
-        const value = deps.settings.host.env[name];
-        if (value !== undefined) env[name] = value;
-      }
-      const started = deps.clock.now().getTime();
-      try {
-        const r = await deps.runner.run(argv, {
-          cwd,
-          env,
-          timeoutMs: cmd.spec.timeoutSec * 1000,
-          maxOutputBytes: MAX_STORED,
-        });
-        const durationMs = deps.clock.now().getTime() - started;
-        await finishRun(run, {
-          status: r.exitCode === 127 && /ENOENT/.test(r.stderr) ? 'failed' : 'finished',
-          exitCode: r.exitCode,
-          stdout: r.stdout,
-          stderr: r.stderr,
-          truncated: r.truncated,
-          error: r.timedOut ? `timed out after ${cmd.spec.timeoutSec}s` : null,
-          finishedAt: now(),
-          durationMs,
-        });
-        return ok({
-          runId: run.id,
-          exitCode: r.exitCode,
-          timedOut: r.timedOut,
-          durationMs,
-          stdout: tail(r.stdout, REPLY_STDOUT),
-          stderr: tail(r.stderr, REPLY_STDERR),
-          truncated: r.truncated || r.stdout.length > REPLY_STDOUT || r.stderr.length > REPLY_STDERR,
-        });
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        await finishRun(run, { status: 'failed', error: message, finishedAt: now() });
-        return err(errors.sandboxStepFailed('run', message));
-      }
+      return engine.execute(run, cmd);
     },
 
     async getCommandLog(

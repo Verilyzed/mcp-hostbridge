@@ -29,6 +29,8 @@ const STATUS: Record<DomainErrorCode, number> = {
   WorktreeInUse: 409,
   SourceInvalid: 422,
   SourceNotFound: 404,
+  RequestNotFound: 404,
+  RequestLimit: 429,
 };
 
 /** The single DomainError -> HTTP mapping (RFC 9457 problem details). */

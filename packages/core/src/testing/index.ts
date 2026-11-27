@@ -1,4 +1,5 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
+import type { CommandRequest } from '../domain/command-request';
 import type { MarketplaceSource } from '../domain/marketplace';
 import type { GitPort, RepoInfo, WorktreeInspection } from '../ports/git';
 import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
@@ -9,6 +10,7 @@ import type { ConfigFileState, FolderInfo, HostFolderInspector, ProjectConfigSto
 import type { ProcessRunner, ProcessRunOptions, ProcessRunResult } from '../ports/process-runner';
 import type {
   ApprovalRepository,
+  CommandRequestRepository,
   CommandRunRepository,
   PaletteRepository,
   ProjectRepository,
@@ -345,5 +347,29 @@ export class InMemorySecrets implements SecretStore {
   }
   async delete(name: string) {
     this.rows.delete(name);
+  }
+}
+
+export class InMemoryRequests implements CommandRequestRepository {
+  readonly rows = new Map<string, CommandRequest>();
+  async save(request: CommandRequest) {
+    this.rows.set(request.id, clone(request));
+  }
+  async get(id: string) {
+    const row = this.rows.get(id);
+    return row ? clone(row) : null;
+  }
+  async listPending() {
+    return [...this.rows.values()].filter((r) => r.status === 'pending').map(clone);
+  }
+  async listByProject(projectId: string, limit: number) {
+    return [...this.rows.values()]
+      .filter((r) => r.projectId === projectId)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, limit)
+      .map(clone);
+  }
+  async countSince(worktreeId: string, sinceIso: string) {
+    return [...this.rows.values()].filter((r) => r.worktreeId === worktreeId && r.createdAt >= sinceIso).length;
   }
 }

@@ -4,6 +4,7 @@ import { api } from './api';
 import { PalettesPage } from './PalettesPage';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
+import { RequestRow } from './Requests';
 import { SettingsPage } from './SettingsPage';
 import { Argv, Chip, ErrorText, time } from './ui';
 
@@ -18,6 +19,8 @@ const EVENTS = [
   'ClaudeLoginChanged',
   'ApprovalRequested',
   'ApprovalDecided',
+  'CommandRequested',
+  'CommandRequestDecided',
   'CommandRunStarted',
   'CommandRunFinished',
 ];
@@ -95,16 +98,18 @@ export function App() {
 /** Pending approvals are the one thing that blocks the agent, so they sit above every page. */
 function Approvals() {
   const approvals = useQuery({ queryKey: ['approvals'], queryFn: api.approvals, refetchInterval: 15_000 });
+  const requests = useQuery({ queryKey: ['requests'], queryFn: api.requests, refetchInterval: 15_000 });
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
-  if (!approvals.data?.length) return null;
+  const count = (approvals.data?.length ?? 0) + (requests.data?.length ?? 0);
+  if (!count) return null;
   const name = (id: string) => projects.data?.find((p) => p.id === id)?.name ?? id;
   return (
     <section className="approvals" aria-label="Commands waiting for approval">
-      <h2>
-        {approvals.data.length === 1 ? 'A command is' : `${approvals.data.length} commands are`} waiting for your
-        approval
-      </h2>
-      {approvals.data.map((a) => (
+      <h2>{count === 1 ? 'A command is' : `${count} commands are`} waiting for your approval</h2>
+      {requests.data?.map((r) => (
+        <RequestRow key={r.id} request={r} projectName={name(r.projectId)} />
+      ))}
+      {approvals.data?.map((a) => (
         <ApprovalRow key={a.id} approval={a} projectName={name(a.projectId)} />
       ))}
     </section>

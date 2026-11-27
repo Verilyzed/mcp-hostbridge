@@ -23,11 +23,13 @@ import { FsMarketplaceReader } from './adapters/marketplace';
 import { notifyApprovals } from './adapters/notifier';
 import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
 import { FileSecretStore, KeychainSecretStore } from './adapters/secret-store';
+import { ClaudeSignIn, setupTokenArgv } from './adapters/claude-sign-in';
 import { openDatabase } from './adapters/sqlite/db';
 import {
   SqliteApprovals,
   SqlitePalettes,
   SqliteProjects,
+  SqliteRequests,
   SqliteRuns,
   SqliteSandboxes,
   SqliteSources,
@@ -86,6 +88,7 @@ async function main() {
     palettes: new SqlitePalettes(db),
     runs: new SqliteRuns(db),
     approvals: new SqliteApprovals(db),
+    requests: new SqliteRequests(db),
     provider,
     folders: new NodeFolderInspector(),
     configStore: new FileProjectConfigStore(),
@@ -116,7 +119,7 @@ async function main() {
 
   const recovered = await useCases.recoverInterrupted();
   if (recovered) logger.warn({ recovered }, 'marked interrupted worktrees as failed');
-  const expired = await useCases.expireStale();
+  const expired = (await useCases.expireStale()) + (await useCases.expireStaleRequests());
   if (expired) logger.warn({ expired }, 'expired approvals left from the last run');
   for (const problem of await useCases.seedBuiltins(builtinPalettes)) logger.error({ problem }, 'invalid built-in palette');
   const supervisor = new RelaySupervisor(useCases, events, logger);
@@ -129,6 +132,11 @@ async function main() {
     logger,
     webRoot: config.webRoot,
     channels: () => supervisor.statuses(),
+    signIn: new ClaudeSignIn({
+      argv: setupTokenArgv(process.platform),
+      env: { ...baseEnv(), PATH: config.commandPath },
+      save: (secret) => useCases.setClaudeLogin({ secret, kind: 'oauth' }),
+    }),
     security: {
       sessionToken,
       allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`],

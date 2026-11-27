@@ -1,4 +1,5 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
+import type { CommandRequest } from '../domain/command-request';
 import type { Palette } from '../domain/palette';
 import type { Project } from '../domain/project';
 import type { Sandbox } from '../domain/sandbox';
@@ -51,4 +52,13 @@ export interface ApprovalRepository {
   save(request: ApprovalRequest): Promise<void>;
   get(id: string): Promise<ApprovalRequest | null>;
   listPending(): Promise<ApprovalRequest[]>;
+}
+
+export interface CommandRequestRepository {
+  save(request: CommandRequest): Promise<void>;
+  get(id: string): Promise<CommandRequest | null>;
+  listPending(): Promise<CommandRequest[]>;
+  listByProject(projectId: string, limit: number): Promise<CommandRequest[]>;
+  /** Requests a worktree made since `sinceIso` (rate limit). */
+  countSince(worktreeId: string, sinceIso: string): Promise<number>;
 }

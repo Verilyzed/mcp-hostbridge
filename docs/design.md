@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-26 · phases 0–3 implemented
+Status: draft · 2026-11-27 · phases 0–4 implemented
 
 ## Overview
 
@@ -79,7 +79,7 @@ The VM sees the project folder and one network endpoint (the MCP server); all ho
 
 - **Web UI** — manage projects, VMs, palettes, approvals and the audit log.
 - **Daemon** — Fastify API with live updates (SSE), MCP server, command runner, SQLite store.
-- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Later providers (Lima, UTM, Docker, cloud VMs) plug in behind the same interface.
+- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 5; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
 - **VS Code extension** — asks the daemon which VM belongs to the open folder and opens a terminal into it.
 
 ## Internal architecture
@@ -216,7 +216,7 @@ On daemon start and every minute, the web UI shows a reconciliation of records a
 
 Both flows run as the worktree state machine described under *Internal architecture*: a failed step leaves the worktree in `failed` with the option to retry or clean up, never in a half-created state the UI doesn't know about.
 
-## Isolated mode
+## Isolated mode (phase 5)
 
 In isolated mode nothing is shared: the VM holds its own clone of the repository, and code moves between host and VM only through git.
 
@@ -226,7 +226,7 @@ In isolated mode nothing is shared: the VM holds its own clone of the repository
 - **MCP:** the same HostBridge MCP server is available, but palettes that act on host files are disabled by default, because the host copy may differ from the VM copy.
 - **Use when:** running untrusted code, long autonomous runs, or several agents on the same repo where shared files would collide.
 
-Isolated mode is secondary for v1: it ships with create, clone, open-terminal and remove, without automatic sync.
+Isolated mode comes in phase 5, together with the Docker provider: create, clone, open terminal, remove, and sync over git (the VM as a git remote of the host repo).
 
 ## HostBridge MCP server
 
@@ -263,7 +263,7 @@ flowchart LR
 | `run_command` | Runs one enabled command by id with typed arguments; returns exit code, stdout, stderr (truncated, with a log id) |
 | `get_command_log` | Fetches the full output of an earlier run |
 | `get_project_config` | Returns the project's non-secret settings (paths, mode, enabled palettes) |
-| `request_command` | Phase 4: asks the user to approve a new command (see *Command requests*) |
+| `request_command` | Proposes a host command no palette offers; blocks until the user runs it once, keeps it, or denies it (see *Command requests*) |
 
 Each enabled command can also be exposed as its own MCP tool (e.g. `ios_build`), so the agent sees a clear, typed tool list instead of one generic runner. This is a per-project setting.
 
@@ -340,7 +340,7 @@ A palette is a versioned JSON file of command templates; projects install palett
 ```
 
   Paths must stay inside the source; the palette file's own `id` and `version` must match its index entry. Importing from a marketplace goes through the same preview and rules as any import. Newer versions of installed palettes are shown on the project page, never applied.
-- Later: ratings, verified publishers and signed palettes.
+- Later (not scheduled): ratings, verified publishers and signed palettes.
 - Starter palettes: `git-host` (push with host credentials), `docker-compose`, `ios-dev`, `android-dev`, `flutter`, `browser-open`, `db-local`. A `pubspec.yaml` suggests `flutter` and `android-dev`.
 
 ## Command requests (phase 4)
@@ -356,12 +356,15 @@ flowchart LR
   D -- no --> X["Deny<br/>agent gets the reason"]
 ```
 
-Approving "always" turns the request into a project-level override, which can later be exported into a palette.
+Approving "always" (*Run and keep*) saves the command as a **project command**: a `commands` array in `.hostbridge/project.json`, in the palette command format. It is checked by the same rules as palette commands, listed with `paletteId: "project"`, takes overrides like any other command, can be removed on the project page, and is part of *Export as palette*.
 
-- **Request payload:** proposed `exec` template, parameter schema, `cwd`, a plain-language reason, and the concrete arguments for this run.
-- **Review UI:** shows the command, the expanded argv, the reason, and a risk hint (writes outside project, network access, `sudo`, deletes). The user may edit the template before approving.
-- **Guardrails:** rate limit per VM, no shell strings, requests expire after a timeout, and every request and decision goes to the audit log.
-- **Where approvals appear:** web UI, desktop notification, and the VS Code extension panel.
+- **Request payload (as built):** `id`, `description`, `reason`, `exec` (argv template), `params`, optional `cwd` and `timeoutSec`, and `args` for this run. The agent cannot set `approval` or `env`; a request is always `ask`.
+- **Checks before anyone is asked:** the proposal must pass the palette rules (`parseCommandSpec`: placeholders only in arguments, every string param constrained, `path` params inside the project), its id must not exist in the project, and `args` must bind. Problems go back to the agent as a tool error.
+- **Review UI:** the request sits at the top of every page with the approvals (and a macOS notification): Claude's reason, the command with this run's arguments, and **risk hints** (`assessRisks`): privilege changes, shells and inline code, deletes, network, `git push`/`publish`, paths outside the project, unconstrained params, long timeouts. Hints, not a boundary. The user may edit the template (JSON) before approving; edits are checked again, and if Claude's arguments no longer fit it gets an error with the approved command.
+- **Decisions:** *Run once* (runs, recorded with `paletteId: "request"`, not kept) · *Run and keep* with `ask` or `auto` (`auto` is not offered when a hint is high) · *Deny* with an optional reason passed to the agent. *Run and keep* is refused while `project.json` has unreviewed changes on disk.
+- **Guardrails:** one waiting request per sandbox, at most 10 per sandbox per hour, requests expire after `HB_APPROVAL_TIMEOUT_SEC` like approvals, requests left open by a daemon restart expire on start. Every request and decision is kept in `command_requests` (SQLite) and shown under *Command requests* on the project page; runs go to the audit log.
+- **API:** `GET /api/requests` (pending), `GET /api/projects/:id/requests`, `POST /api/requests/:id` with `{decision: "once" | "always" | "deny", spec?, approval?, reason?}`, `DELETE /api/projects/:id/commands/:commandId`.
+- **Later:** approvals in the VS Code extension panel.
 
 ## Claude login (phase 3)
 
@@ -387,7 +390,8 @@ flowchart LR
 - **Terminal command.** `attachArgv` starts `/usr/local/bin/hostbridge-claude` instead of `claude`; the VS Code extension needs no change. Before every relay start the daemon reinstalls `guest.js` and both wrappers as root, so sandboxes made by older versions get the launcher too.
 - **Storage.** `KeychainSecretStore` writes through `security -i` on stdin (base64 value, service `HostBridge`), so the secret never shows in a process list. On Linux dev machines a `0600` file `~/.hostbridge/secrets.json` stands in.
 - **API.** `GET`/`PUT`/`DELETE /api/settings/claude-login`; `GET` returns kind, date and the last four characters, never the secret.
-- **Rotation.** Replacing the credential in the UI applies to every sandbox on the next `claude` start; *Sign out* deletes it from the Keychain. *Later:* a per-project opt-out that keeps per-VM login.
+- **Rotation.** Replacing the credential in the UI applies to every sandbox on the next `claude` start; *Sign out* deletes it from the Keychain. Each project has a switch (*Claude login* on the project page, `PUT /api/projects/:id/claude-login`, stored locally in SQLite, not in `project.json`) to keep per-VM login for its sandboxes.
+- **Sign in from the UI (phase 4).** *Settings → Sign in with Claude subscription* runs `claude setup-token` on the Mac inside `script` (it expects a terminal). The browser opens for the sign-in; the page shows the sign-in link in case it did not, and a field for the code if `setup-token` asks for one. The printed token is picked out of the terminal output and saved to the Keychain; it is never logged or sent to the UI. Needs `claude` on the daemon's `HB_COMMAND_PATH`; pasting a token stays as the fallback. API: `GET`/`POST`/`DELETE /api/settings/claude-login/sign-in`, `POST …/sign-in/code`.
 - **Fallback.** Without a stored credential, `hostbridge-claude` runs plain `claude`, which prompts for a login as in phases 1–2.
 
 **Not chosen**
@@ -495,13 +499,13 @@ interface TerminalAccess {
 
 The core refuses to create a mounted-mode sandbox on a provider whose `capabilities().exclusiveMounts` is false, so a new provider can never silently weaken isolation.
 
-**Main data model:** `Project`, `Worktree` (with `state`), `Sandbox`, `Palette`, `ProjectPalette` (install + overrides), `CommandRun` (audit log), `ApprovalRequest`, `McpToken`.
+**Main data model:** `Project`, `Worktree` (with `state`), `Sandbox`, `Palette`, `ProjectPalette` (install + overrides), `CommandRun` (audit log), `ApprovalRequest`, `CommandRequest`.
 
 **Source of truth for configuration**
 
 | What | Where | Why |
 | --- | --- | --- |
-| Installed palettes, per-project overrides, default image and setup script | `.hostbridge/project.json` in the repo | Shared with the team via git, reviewable in PRs |
+| Installed palettes, per-project overrides, project commands, default image and setup script | `.hostbridge/project.json` in the repo | Shared with the team via git, reviewable in PRs |
 | Sandboxes, tokens, command runs, approvals, worktree state | SQLite under `~/.hostbridge` | Local, machine-specific state |
 
 The project folder is writable by the agent, so the daemon never trusts the file on disk directly:
@@ -537,6 +541,7 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Malicious or careless palette from the marketplace | Import diff + explicit approval; `exec` and `approval` changes force re-approval; signed palettes later |
 | One VM acting for another project | No tokens: identity is the relay channel the daemon opened into that VM |
 | Agent edits `.hostbridge/project.json` to grant itself commands | Only the accepted config (hash in SQLite) is used; disk changes need review |
+| Agent uses `request_command` to talk the user into a dangerous command | Same palette rules as imports (no shell strings, constrained params); risk hints; edit before approving; `auto` blocked for high-risk kept commands; one pending request per sandbox, 10 per hour; tool description tells the agent not to work around denials |
 | Agent plants symlinks (`.hostbridge`, path arguments) to reach host files | No-follow reads, `O_EXCL` writes, path params resolved and confined to the project |
 | An allowed command runs code the agent wrote (build scripts, compose files, git hooks) | Approval `ask` by default for such commands; `git-host` disables hooks; documented per palette |
 | Agent plants git hooks, `core.fsmonitor`, filter drivers or credential helpers in `.git/config`, which host git would run | Every HostBridge git call sets `core.hooksPath=/dev/null`, `core.fsmonitor=false`, blanks every configured filter driver and refuses `ext::`/`file` transports; remote operations refuse repo-local `credential.*`, `core.sshCommand`, `url.*`, `http.*` settings and non-https/ssh remotes. Tested with planted traps |
@@ -554,8 +559,11 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 0 · Foundation ✅ built, check pending | Monorepo, daemon, DB · OrbStack provider · Add project + folder · Locked-down mounts | VM sees only `/workspace` (`pnpm phase0:check` on the Mac) |
 | **1 · Mounted MVP** ✅ built, check pending | Stack auto-detect · VM bootstrap script · MCP server (channel-bound, no tokens) · Palette import/export · Approvals + audit log | Claude runs a host command (`pnpm phase1:check` on the Mac) |
 | 2 · Editor + worktrees ✅ built, check pending | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click (`pnpm phase2:check` on the Mac, then the extension by hand) |
-| 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and runs `flutter_build` / `flutter_run_once` on the host (`pnpm phase3:check` on the Mac) |
-| 4 · Requests + more | Command requests · Isolated-mode sync · More VM providers · Signed palettes | AI proposes commands |
+| 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and the agent runs `flutter_devices` on the host over MCP (`pnpm phase3:check` on the Mac) |
+| 4 · Command requests ✅ built, check pending | `request_command` MCP tool · review UI with risk hints and edit before approve · approve once / always (saved as project override) / deny · rate limit, expiry, audit · *Sign in with Claude subscription* button · per-project opt-out of the shared login | Claude proposes a host command, the user approves it once and then always, and it shows up as a project command (`pnpm phase4:check` on the Mac) |
+| 5 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove, sync over git (VM as a git remote of the host repo) · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox and the host pulls the branch (`pnpm phase5:check`) |
+
+Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs).
 
 Phases run in order; each closes when its "done when" check passes end to end on a real project.
 

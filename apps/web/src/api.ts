@@ -1,6 +1,7 @@
 import type {
   ApprovalRequest,
   ClaudeLoginKind,
+  CommandRequest,
   ClaudeLoginStatus,
   CommandInfo,
   CommandOverride,
@@ -57,6 +58,14 @@ export interface ChannelStatus {
   relayPid: number | null;
 }
 
+export interface SignInState {
+  state: 'idle' | 'running' | 'done' | 'failed';
+  url: string | null;
+  needsCode: boolean;
+  error: string | null;
+  startedAt: string | null;
+}
+
 export type PaletteInput = { palette: unknown; source?: string } | { url: string };
 
 export const api = {
@@ -65,6 +74,20 @@ export const api = {
   setClaudeLogin: (input: { secret: string; kind?: ClaudeLoginKind }) =>
     call<ClaudeLoginStatus>('PUT', '/api/settings/claude-login', input),
   clearClaudeLogin: () => call<void>('DELETE', '/api/settings/claude-login'),
+  signInStatus: () => call<SignInState>('GET', '/api/settings/claude-login/sign-in'),
+  startSignIn: () => call<SignInState>('POST', '/api/settings/claude-login/sign-in'),
+  submitSignInCode: (code: string) => call<SignInState>('POST', '/api/settings/claude-login/sign-in/code', { code }),
+  cancelSignIn: () => call<SignInState>('DELETE', '/api/settings/claude-login/sign-in'),
+  setSharedLogin: (projectId: string, shared: boolean) =>
+    call<{ sharedClaudeLogin: boolean }>('PUT', `/api/projects/${projectId}/claude-login`, { shared }),
+  requests: () => call<CommandRequest[]>('GET', '/api/requests'),
+  projectRequests: (projectId: string) => call<CommandRequest[]>('GET', `/api/projects/${projectId}/requests`),
+  decideRequest: (
+    id: string,
+    body: { decision: 'deny'; reason?: string } | { decision: 'once' | 'always'; spec?: unknown; approval?: 'auto' | 'ask' },
+  ) => call<CommandRequest>('POST', `/api/requests/${id}`, body),
+  removeProjectCommand: (projectId: string, commandId: string) =>
+    call<void>('DELETE', `/api/projects/${projectId}/commands/${encodeURIComponent(commandId)}`),
   projects: () => call<ProjectView[]>('GET', '/api/projects'),
   project: (id: string) => call<ProjectView>('GET', `/api/projects/${id}`),
   addProject: (input: { name: string; hostPath: string }) => call<ProjectView>('POST', '/api/projects', input),
