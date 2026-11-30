@@ -72,6 +72,27 @@ describe('HostGit', () => {
     expect(pwned()).toEqual([]);
   });
 
+  it('lists branches and checks out a remote-only branch tracking it', async () => {
+    const g = hostGit();
+    const upstream = join(dir, 'upstream');
+    const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+    git(dir, ...safe, 'clone', '-q', '--bare', repo, upstream);
+    git(upstream, 'branch', 'MEA-12-login', 'main');
+    git(repo, 'remote', 'add', 'origin', upstream);
+    git(repo, ...safe, 'fetch', '-q', 'origin');
+    const list = await g.listBranches(repo);
+    expect(list.local).toEqual(['main']);
+    expect(list.remote).toEqual([
+      { remote: 'origin', branch: 'MEA-12-login' },
+      { remote: 'origin', branch: 'main' },
+    ]);
+
+    const path = join(dir, 'shop.worktrees', 'MEA-12-login');
+    await g.worktreeAdd(repo, path, 'MEA-12-login', { create: true, track: { remote: 'origin', branch: 'MEA-12-login' } });
+    expect(git(repo, '-c', 'core.fsmonitor=false', 'rev-parse', '--abbrev-ref', 'MEA-12-login@{upstream}').trim()).toBe('origin/MEA-12-login');
+    expect(pwned()).toEqual([]);
+  });
+
   it('counts unpushed commits and unmerged branches', async () => {
     const g = hostGit();
     const path = join(dir, 'shop.worktrees', 'feat');

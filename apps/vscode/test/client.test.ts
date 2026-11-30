@@ -40,6 +40,13 @@ describe('HostBridgeClient', () => {
     expect(await client.lookup('/elsewhere')).toBeNull();
   });
 
+  it('lists projects for Switch Worktree', async () => {
+    const projects = [{ id: 'p', name: 'shop', worktrees: [] }];
+    const { impl, calls } = fakeFetch({ '/api/projects': { body: projects } });
+    expect(await new HostBridgeClient(discovery, impl).projects()).toEqual(projects);
+    expect(calls[0]?.init?.method).toBe('GET');
+  });
+
   it('surfaces problem details as errors', async () => {
     const { impl } = fakeFetch({ '/api/approvals/a1': { status: 404, body: { title: 'ApprovalNotFound', detail: 'No pending approval a1' } } });
     await expect(new HostBridgeClient(discovery, impl).decide('a1', true)).rejects.toThrow('No pending approval a1');

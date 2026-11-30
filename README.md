@@ -39,6 +39,8 @@ Without OrbStack (for example inside a Linux VM), start the daemon with a fake p
 
 **Claude login:** under Settings, click *Sign in with Claude subscription* (or paste a token from `claude setup-token`, or an Anthropic API key) once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
 
+**Finding things:** press `⌘K` anywhere to jump to a project or worktree (`⌘Enter` opens it in VS Code). On a project page, `/` focuses the worktree search; worktrees fold into one row each, with VS Code, Claude, start/stop and copy actions on the row. In VS Code, *HostBridge: Switch Worktree…* opens another worktree in a new window. Browser notifications are opt-in under Settings.
+
 ## "Done when" checks
 
 Phase 4, with the daemon running:

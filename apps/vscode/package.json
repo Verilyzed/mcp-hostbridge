@@ -32,6 +32,11 @@
         "category": "HostBridge"
       },
       {
+        "command": "hostbridge.switchWorktree",
+        "title": "Switch Worktree…",
+        "category": "HostBridge"
+      },
+      {
         "command": "hostbridge.openWebUi",
         "title": "Open HostBridge",
         "category": "HostBridge"

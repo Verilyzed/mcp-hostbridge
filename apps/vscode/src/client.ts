@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { ApprovalRequest, Worktree, WorktreeLookup } from '@hostbridge/core';
+import type { ApprovalRequest, ProjectView, Worktree, WorktreeLookup } from '@hostbridge/core';
 
 /** The API version this extension speaks; the daemon sends its own on every response. */
 export const EXTENSION_API_VERSION = 1;
@@ -96,6 +96,10 @@ export class HostBridgeClient {
 
   async decide(id: string, approve: boolean, reason?: string) {
     return (await this.#call<ApprovalRequest>('POST', `/api/approvals/${id}`, { approve, reason })).data;
+  }
+
+  async projects() {
+    return (await this.#call<ProjectView[]>('GET', '/api/projects')).data;
   }
 
   async createWorktree(projectId: string, branch: string) {

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { ApprovalRequest, WorktreeLookup } from '@hostbridge/core';
+import type { ApprovalRequest, ProjectView, WorktreeLookup } from '@hostbridge/core';
 import { ApiError, HostBridgeClient, readDiscovery } from './client';
 
 /**
@@ -59,8 +59,9 @@ export function activate(context: vscode.ExtensionContext) {
     } else {
       const name = current.worktree.sandbox?.ref.name ?? 'no sandbox';
       const state = current.worktree.state !== 'ready' ? current.worktree.state : current.sandboxStatus ?? 'unknown';
-      status.text = `$(${state === 'running' ? 'vm-running' : 'vm'}) ${name}`;
-      status.tooltip = `HostBridge: ${current.projectName}${current.worktree.branch ? ` (${current.worktree.branch})` : ''}, sandbox ${state}. Click to open Claude.`;
+      const where = current.worktree.branch ?? current.projectName;
+      status.text = `$(${state === 'running' ? 'vm-running' : 'vm'}) ${where} · ${state}`;
+      status.tooltip = `HostBridge: ${current.projectName}${current.worktree.branch ? ` (${current.worktree.branch})` : ''}, sandbox ${name} ${state}. Click to open Claude.`;
       status.show();
     }
     const list = c ? await c.approvals().catch(() => []) : [];
@@ -165,6 +166,23 @@ export function activate(context: vscode.ExtensionContext) {
     if (open) await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(wt.hostPath), { forceNewWindow: true });
   });
 
+  command('hostbridge.switchWorktree', async () => {
+    const c = await connect();
+    if (!c) throw new Error('The HostBridge daemon is not running.');
+    const projects = await c.projects();
+    const here = folderPath();
+    const items = worktreePickItems(projects, here);
+    if (!items.length) throw new Error('No HostBridge projects yet. Add one in the HostBridge web app.');
+    const pick = await vscode.window.showQuickPick(items, {
+      title: 'HostBridge: Switch Worktree',
+      placeHolder: 'Type part of a branch or project name',
+      matchOnDescription: true,
+      matchOnDetail: true,
+    });
+    if (!pick) return;
+    await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(pick.path), { forceNewWindow: true });
+  });
+
   command('hostbridge.openWebUi', async () => {
     const c = await connect();
     if (!c) throw new Error('The HostBridge daemon is not running.');
@@ -190,6 +208,28 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {}
+
+interface WorktreePick extends vscode.QuickPickItem {
+  path: string;
+}
+
+/** Every worktree of every project; the one open here is listed last. */
+function worktreePickItems(projects: ProjectView[], here: string | null): WorktreePick[] {
+  const items: WorktreePick[] = [];
+  for (const p of projects) {
+    for (const w of p.worktrees) {
+      if (w.state === 'deleting') continue;
+      const open = here !== null && (here === w.hostPath || here.startsWith(`${w.hostPath}/`));
+      items.push({
+        label: `$(${w.isDefault ? 'root-folder' : 'git-branch'}) ${w.isDefault ? p.name : (w.branch ?? '')}`,
+        description: `${w.isDefault ? 'main folder' : p.name}${w.state !== 'ready' ? ` · ${w.state}` : ''}${open ? ' · open here' : ''}`,
+        detail: w.hostPath,
+        path: w.hostPath,
+      });
+    }
+  }
+  return items.sort((a, b) => Number(a.description?.endsWith('open here')) - Number(b.description?.endsWith('open here')));
+}
 
 class ApprovalItem extends vscode.TreeItem {
   constructor(readonly approval: ApprovalRequest) {

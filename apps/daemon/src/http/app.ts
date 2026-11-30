@@ -190,6 +190,10 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.createWorktree(req.params.id, (req.body as { branch?: unknown } | undefined)?.branch);
     return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
   });
+  app.get<W>('/api/projects/:id/branches', async (req, reply) => {
+    const r = await uc.branchSuggestions(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
   app.get<W>('/api/worktrees/:id/delete-preview', async (req, reply) => {
     const r = await uc.previewWorktreeDeletion(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
@@ -201,6 +205,10 @@ export async function buildApp(opts: AppOptions) {
       deleteRemoteBranch: b.deleteRemoteBranch === true,
       discardChanges: b.discardChanges === true,
     });
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/stop', async (req, reply) => {
+    const r = await uc.stopSandbox(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.post<W>('/api/worktrees/:id/start', async (req, reply) => {

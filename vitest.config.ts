@@ -6,7 +6,7 @@ export default defineConfig({
       {
         test: {
           name: 'unit',
-          include: ['packages/**/test/**/*.test.ts', 'apps/daemon/test/**/*.test.ts', 'apps/vscode/test/**/*.test.ts'],
+          include: ['packages/**/test/**/*.test.ts', 'apps/daemon/test/**/*.test.ts', 'apps/vscode/test/**/*.test.ts', 'apps/web/test/**/*.test.ts'],
           exclude: ['**/*.integration.test.ts', '**/node_modules/**'],
         },
       },

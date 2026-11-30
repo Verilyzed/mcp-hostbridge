@@ -109,10 +109,12 @@ export function createRunEngine(deps: CoreDeps) {
       type: 'CommandRunFinished',
       at: done.finishedAt ?? now(),
       projectId: done.projectId,
+      worktreeId: done.worktreeId,
       runId: done.id,
       commandId: done.commandId,
       status: done.status,
       exitCode: done.exitCode,
+      durationMs: done.durationMs,
     });
     return done;
   }

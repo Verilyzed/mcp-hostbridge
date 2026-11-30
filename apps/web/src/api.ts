@@ -1,5 +1,6 @@
 import type {
   ApprovalRequest,
+  BranchSuggestion,
   ClaudeLoginKind,
   CommandRequest,
   ClaudeLoginStatus,
@@ -100,6 +101,8 @@ export const api = {
   deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
     call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),
   startSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/start`),
+  stopSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/stop`),
+  branches: (projectId: string) => call<BranchSuggestion[]>('GET', `/api/projects/${projectId}/branches`),
   reconcile: () => call<{ kind: string; detail: string }[]>('GET', '/api/reconcile'),
   updates: (projectId: string) => call<PaletteUpdate[]>('GET', `/api/projects/${projectId}/updates`),
   sources: () => call<MarketplaceSource[]>('GET', '/api/marketplace/sources'),

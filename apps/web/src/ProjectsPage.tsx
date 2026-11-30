@@ -1,13 +1,22 @@
 import type { ProjectView, ProviderInfo } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type FormEvent, useState } from 'react';
-import { api } from './api';
-import { Chip, ErrorText } from './ui';
+import { api, type ChannelStatus } from './api';
+import { useStored } from './storage';
+import { Chip, ErrorText, Highlight } from './ui';
+import { matchesText } from './worktree-list';
 
 export function ProjectsPage({ provider }: { provider: ProviderInfo | undefined }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
   const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels, refetchInterval: 5_000 });
   const reconcile = useQuery({ queryKey: ['reconcile'], queryFn: api.reconcile, refetchInterval: 60_000 });
+  const approvals = useQuery({ queryKey: ['approvals'], queryFn: api.approvals, refetchInterval: 15_000 });
+  const requests = useQuery({ queryKey: ['requests'], queryFn: api.requests, refetchInterval: 15_000 });
+  const [query, setQuery] = useStored('project-search', '');
+  const all = projects.data ?? [];
+  const shown = all.filter((p) => matchesText([p.name, p.hostPath, ...p.worktrees.map((w) => w.branch ?? '')].join(' '), query));
+  const waitingFor = (id: string) =>
+    (approvals.data ?? []).filter((a) => a.projectId === id).length + (requests.data ?? []).filter((r) => r.projectId === id).length;
   return (
     <>
       {(reconcile.data?.length ?? 0) > 0 && (
@@ -24,15 +33,31 @@ export function ProjectsPage({ provider }: { provider: ProviderInfo | undefined 
       <section>
         <div className="section-head">
           <h1>Projects</h1>
+          {all.length > 1 && (
+            <input
+              id="project-search"
+              type="search"
+              className="search"
+              aria-label="Search projects by name, folder or branch"
+              placeholder="Search projects, folders, branches"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') setQuery('');
+              }}
+              spellCheck={false}
+            />
+          )}
         </div>
         {projects.isLoading && <p className="muted">Loading…</p>}
         <ErrorText error={projects.error} />
         {projects.data?.length === 0 && (
           <p className="muted">No projects yet. Add a folder below to get an isolated sandbox for it.</p>
         )}
+        {query.trim() !== '' && shown.length === 0 && all.length > 0 && <p className="muted">No project matches “{query.trim()}”.</p>}
         <ul className="project-list">
-          {projects.data?.map((p) => (
-            <ProjectRow key={p.id} project={p} connected={channels.data?.some((c) => c.projectId === p.id && c.state === 'connected') ?? false} />
+          {shown.map((p) => (
+            <ProjectRow key={p.id} project={p} channels={channels.data ?? []} waiting={waitingFor(p.id)} query={query} />
           ))}
         </ul>
       </section>
@@ -43,21 +68,30 @@ export function ProjectsPage({ provider }: { provider: ProviderInfo | undefined 
 
 const stateTone = { ready: 'ok', creating: 'warn', deleting: 'warn', failed: 'bad' } as const;
 
-function ProjectRow({ project: p, connected }: { project: ProjectView; connected: boolean }) {
-  const wt = p.worktrees[0];
+function ProjectRow({ project: p, channels, waiting, query }: { project: ProjectView; channels: ChannelStatus[]; waiting: number; query: string }) {
+  const main = p.worktrees.find((w) => w.isDefault) ?? p.worktrees[0];
+  const branches = p.worktrees.filter((w) => !w.isDefault).length;
+  const running = channels.filter((c) => c.projectId === p.id && c.state === 'connected').length;
+  const failed = p.worktrees.filter((w) => w.state === 'failed').length;
   return (
     <li>
       <a href={`#/project/${p.id}`} className="project-row">
-        <span className="project-name">{p.name}</span>
-        <code className="muted path">{p.hostPath}</code>
-        <span className="row">
-          {wt && <Chip tone={stateTone[wt.state]}>{wt.state}</Chip>}
-          {wt?.state === 'ready' && <Chip tone={connected ? 'ok' : 'muted'}>{connected ? 'agent link up' : 'agent link down'}</Chip>}
-          {p.worktrees.length > 1 && (
-            <span className="muted small">
-              +{p.worktrees.length - 1} worktree{p.worktrees.length === 2 ? '' : 's'}
-            </span>
-          )}
+        <span className="project-name">
+          <Highlight text={p.name} query={query} />
+        </span>
+        <code className="muted path">
+          <Highlight text={p.hostPath} query={query} />
+        </code>
+        <span className="row wrap-row">
+          {main && main.state !== 'ready' && <Chip tone={stateTone[main.state]}>{main.state}</Chip>}
+          {waiting > 0 && <Chip tone="warn">{waiting} waiting</Chip>}
+          {failed > 0 && <Chip tone="bad">{failed} failed</Chip>}
+          <Chip tone={running ? 'ok' : 'muted'}>
+            {running} running
+          </Chip>
+          <span className="muted small">
+            {branches} worktree{branches === 1 ? '' : 's'}
+          </span>
           {p.configDrift !== 'none' && <Chip tone="warn">project.json changed</Chip>}
           <span className="muted small">
             {p.config.palettes.length} palette{p.config.palettes.length === 1 ? '' : 's'}

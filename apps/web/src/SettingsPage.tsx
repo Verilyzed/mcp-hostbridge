@@ -2,6 +2,8 @@ import type { ClaudeLoginKind } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { LONG_RUN_MS, NOTIFY_KEY, notificationsSupported } from './notify';
+import { useStored } from './storage';
 import { Chip, ConfirmButton, ErrorText, time } from './ui';
 
 export function SettingsPage() {
@@ -11,7 +13,37 @@ export function SettingsPage() {
         <h1>Settings</h1>
       </section>
       <ClaudeLoginPanel />
+      <NotificationsPanel />
     </div>
+  );
+}
+
+function NotificationsPanel() {
+  const supported = notificationsSupported();
+  const [on, setOn] = useStored(NOTIFY_KEY, false);
+  const [permission, setPermission] = useState(supported ? Notification.permission : 'denied');
+  const enable = async (next: boolean) => {
+    if (next && supported && Notification.permission === 'default') {
+      setPermission(await Notification.requestPermission());
+    }
+    setOn(next);
+  };
+  return (
+    <section className="panel">
+      <h2>Notifications</h2>
+      <label className="toggle" htmlFor="notify-toggle">
+        <input id="notify-toggle" type="checkbox" checked={on && permission === 'granted'} disabled={!supported || permission === 'denied'} onChange={(e) => void enable(e.target.checked)} />
+        Notify me in this browser when a command waits for approval, Claude asks for a new command, or a host command that ran longer
+        than {LONG_RUN_MS / 1000} seconds has finished
+      </label>
+      <p className="muted small">
+        {!supported
+          ? 'This browser does not support notifications.'
+          : permission === 'denied'
+            ? 'Notifications are blocked for this page. Allow them in the browser’s site settings, then come back.'
+            : 'Only while a HostBridge tab is open and not in front. Clicking one opens the worktree. The page title also shows how many are waiting.'}
+      </p>
+    </section>
   );
 }
 

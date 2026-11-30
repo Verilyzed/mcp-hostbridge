@@ -1,12 +1,16 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import type { DomainEvent, ProjectView } from '@hostbridge/core';
+import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
+import { LONG_RUN_MS, notify } from './notify';
 import { PalettesPage } from './PalettesPage';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
 import { RequestRow } from './Requests';
 import { SettingsPage } from './SettingsPage';
-import { Argv, Chip, ErrorText, time } from './ui';
+import { Argv, Chip, ErrorText, Highlight, time } from './ui';
+import { vscodeLink } from './Worktrees';
+import { deepLink, type JumpTarget, jumpTargets, searchTargets } from './worktree-list';
 
 const EVENTS = [
   'ProjectAdded',
@@ -25,21 +29,53 @@ const EVENTS = [
   'CommandRunFinished',
 ];
 
-/** Any domain event refreshes what is on screen. */
+/** Any domain event refreshes what is on screen; some also notify (when the viewer opted in). */
 function useLiveUpdates() {
   const qc = useQueryClient();
   useEffect(() => {
     const source = new EventSource('/api/events');
-    const refresh = () => qc.invalidateQueries();
-    for (const type of EVENTS) source.addEventListener(type, refresh);
+    const on = (e: MessageEvent<string>) => {
+      void qc.invalidateQueries();
+      try {
+        notifyFor(JSON.parse(e.data) as DomainEvent, qc);
+      } catch {
+        /* not JSON: refresh only */
+      }
+    };
+    for (const type of EVENTS) source.addEventListener(type, on as EventListener);
     return () => source.close();
   }, [qc]);
 }
 
-type Route = { page: 'projects' } | { page: 'project'; id: string } | { page: 'palettes' } | { page: 'settings' };
+function notifyFor(e: DomainEvent, qc: QueryClient) {
+  const project = (id: string) => qc.getQueryData<ProjectView[]>(['projects'])?.find((p) => p.id === id)?.name ?? 'HostBridge';
+  if (e.type === 'ApprovalRequested') {
+    const a = e.approval;
+    notify(`Approval needed: ${a.commandId}`, `${project(e.projectId)} · ${a.argv.join(' ')}`, deepLink(e.projectId, a.worktreeId), a.id);
+  } else if (e.type === 'CommandRequested') {
+    const r = e.request;
+    notify(`Claude asks for a new command: ${r.proposed.id}`, `${project(e.projectId)} · ${r.reason}`, deepLink(e.projectId, r.worktreeId), r.id);
+  } else if (e.type === 'CommandRunFinished' && (e.durationMs ?? 0) >= LONG_RUN_MS) {
+    const ok = e.status === 'finished' && e.exitCode === 0;
+    const secs = Math.round((e.durationMs ?? 0) / 1000);
+    notify(
+      `${e.commandId} ${ok ? 'finished' : 'failed'}`,
+      `${project(e.projectId)} · after ${secs} s${e.exitCode !== null && !ok ? ` · exit ${e.exitCode}` : ''}`,
+      deepLink(e.projectId, e.worktreeId),
+      e.runId,
+    );
+  }
+}
+
+type Route =
+  | { page: 'projects' }
+  | { page: 'project'; id: string; worktree: string | null }
+  | { page: 'palettes' }
+  | { page: 'settings' };
 function parseHash(): Route {
-  const [, page, id] = location.hash.split('/');
-  if (page === 'project' && id) return { page: 'project', id };
+  const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
+  const [, page, id] = path.split('/');
+  if (page === 'project' && id) return { page: 'project', id, worktree: new URLSearchParams(query).get('worktree') };
   if (page === 'palettes') return { page: 'palettes' };
   if (page === 'settings') return { page: 'settings' };
   return { page: 'projects' };
@@ -58,6 +94,24 @@ export function App() {
   useLiveUpdates();
   const route = useRoute();
   const provider = useQuery({ queryKey: ['provider'], queryFn: api.provider, refetchInterval: 30_000 });
+  const approvals = useQuery({ queryKey: ['approvals'], queryFn: api.approvals, refetchInterval: 15_000 });
+  const requests = useQuery({ queryKey: ['requests'], queryFn: api.requests, refetchInterval: 15_000 });
+  const waiting = (approvals.data?.length ?? 0) + (requests.data?.length ?? 0);
+  const [jumping, setJumping] = useState(false);
+
+  useEffect(() => {
+    document.title = waiting ? `(${waiting}) HostBridge` : 'HostBridge';
+  }, [waiting]);
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setJumping((j) => !j);
+      }
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
 
   return (
     <>
@@ -77,6 +131,9 @@ export function App() {
               Settings
             </a>
           </nav>
+          <button type="button" className="ghost small jump-button" aria-keyshortcuts="Meta+K Control+K" onClick={() => setJumping(true)}>
+            Jump to… <kbd>⌘K</kbd>
+          </button>
           {provider.data && (
             <Chip tone={provider.data.available ? 'ok' : 'bad'}>
               {provider.data.id} {provider.data.available ? 'running' : 'not running'}
@@ -87,11 +144,83 @@ export function App() {
       <main className="wrap">
         <Approvals />
         {route.page === 'projects' && <ProjectsPage provider={provider.data} />}
-        {route.page === 'project' && <ProjectPage id={route.id} />}
+        {route.page === 'project' && <ProjectPage key={route.id} id={route.id} focusWorktree={route.worktree} />}
         {route.page === 'palettes' && <PalettesPage />}
         {route.page === 'settings' && <SettingsPage />}
       </main>
+      {jumping && <JumpTo onClose={() => setJumping(false)} />}
     </>
+  );
+}
+
+/** ⌘K: a quick switcher over projects and branch worktrees. */
+function JumpTo({ onClose }: { onClose: () => void }) {
+  const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const input = useRef<HTMLInputElement>(null);
+  const results = searchTargets(jumpTargets(projects.data ?? []), query);
+  useEffect(() => input.current?.focus(), []);
+  useEffect(() => setActive(0), [query]);
+  const go = (t: JumpTarget | undefined, inEditor: boolean) => {
+    if (!t) return;
+    if (inEditor) location.href = vscodeLink(t.hostPath);
+    else location.hash = deepLink(t.projectId, t.worktreeId);
+    onClose();
+  };
+  return (
+    <div
+      className="overlay"
+      role="presentation"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="jump" role="dialog" aria-modal="true" aria-label="Jump to a project or worktree">
+        <input
+          ref={input}
+          id="jump-input"
+          type="search"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="jump-list"
+          aria-activedescendant={results[active] ? `jump-${active}` : undefined}
+          placeholder="Jump to project or worktree…"
+          value={query}
+          spellCheck={false}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActive((a) => Math.min(a + 1, results.length - 1));
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActive((a) => Math.max(a - 1, 0));
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              go(results[active], e.metaKey || e.ctrlKey);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              onClose();
+            }
+          }}
+        />
+        <ul id="jump-list" role="listbox" aria-label="Matches">
+          {results.map((t, n) => (
+            <li key={`${t.projectId}:${t.worktreeId ?? ''}`} id={`jump-${n}`} role="option" aria-selected={n === active}>
+              <button type="button" className="jump-item" onMouseEnter={() => setActive(n)} onClick={(e) => go(t, e.metaKey || e.ctrlKey)}>
+                {t.worktreeId ? <code><Highlight text={t.label} query={query} /></code> : <strong><Highlight text={t.label} query={query} /></strong>}
+                <span className="muted small">{t.worktreeId ? t.projectName : 'project'}</span>
+              </button>
+            </li>
+          ))}
+          {results.length === 0 && <li className="muted small jump-empty">{projects.isLoading ? 'Loading…' : 'Nothing matches.'}</li>}
+        </ul>
+        <p className="muted small jump-help">
+          <kbd>↑</kbd> <kbd>↓</kbd> choose · <kbd>Enter</kbd> open · <kbd>⌘Enter</kbd> open in VS Code · <kbd>Esc</kbd> close
+        </p>
+      </div>
+    </div>
   );
 }
 

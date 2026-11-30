@@ -241,6 +241,8 @@ export class ManualTasks implements BackgroundTasks {
 /** An in-memory git: one repo per registered top folder. */
 export class FakeGit implements GitPort {
   readonly repos = new Map<string, { info: RepoInfo; branches: Set<string>; worktrees: Map<string, string> }>();
+  /** Remote-tracking branches, e.g. `origin/feature/x`. */
+  remoteBranches: { remote: string; branch: string }[] = [];
   readonly calls: string[] = [];
   inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null };
   failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote' | 'inspect', string>> = {};
@@ -275,8 +277,12 @@ export class FakeGit implements GitPort {
     if (!r) return [];
     return [{ path: repo, branch: r.info.defaultBranch }, ...[...r.worktrees].map(([path, branch]) => ({ path, branch }))];
   }
-  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean }) {
-    this.calls.push(`add ${path} ${branch}${opts.create ? ' (new)' : ''}`);
+  async listBranches(repo: string) {
+    return { local: [...this.#repo(repo).branches], remote: this.remoteBranches.map((b) => ({ ...b })) };
+  }
+  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean; track?: { remote: string; branch: string } }) {
+    const how = opts.track ? ` (tracks ${opts.track.remote}/${opts.track.branch})` : opts.create ? ' (new)' : '';
+    this.calls.push(`add ${path} ${branch}${how}`);
     this.#fail('add');
     const r = this.#repo(repo);
     r.branches.add(branch);

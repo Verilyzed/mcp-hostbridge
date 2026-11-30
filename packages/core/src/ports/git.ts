@@ -19,6 +19,12 @@ export interface WorktreeInspection {
   upstream: { remote: string; branch: string } | null;
 }
 
+export interface BranchList {
+  local: string[];
+  /** Remote-tracking branches, without `<remote>/HEAD`. */
+  remote: { remote: string; branch: string }[];
+}
+
 /**
  * Git on the host. The repository is writable by the agent, so every call must
  * run with hooks, fsmonitor and filter drivers disabled, and remote operations
@@ -28,8 +34,18 @@ export interface GitPort {
   repoInfo(path: string): Promise<RepoInfo | null>;
   branchExists(repo: string, branch: string): Promise<boolean>;
   worktreeList(repo: string): Promise<{ path: string; branch: string | null }[]>;
-  /** Adds a worktree at `path`; creates the branch from the default branch when `create`. */
-  worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean }): Promise<void>;
+  listBranches(repo: string): Promise<BranchList>;
+  /**
+   * Adds a worktree at `path`. With `create` the branch is new: it tracks
+   * `track` (a remote branch of the same name) when given, else it starts
+   * from the default branch.
+   */
+  worktreeAdd(
+    repo: string,
+    path: string,
+    branch: string,
+    opts: { create: boolean; track?: { remote: string; branch: string } },
+  ): Promise<void>;
   worktreeRemove(repo: string, path: string, opts: { force: boolean }): Promise<void>;
   worktreePrune(repo: string): Promise<void>;
   inspect(worktreePath: string, branch: string, defaultBranch: string | null): Promise<WorktreeInspection>;

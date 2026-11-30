@@ -1,6 +1,6 @@
 import { mkdir, realpath, rmdir } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import type { GitPort, ProcessRunner, RepoInfo, WorktreeInspection } from '@hostbridge/core';
+import type { BranchList, GitPort, ProcessRunner, RepoInfo, WorktreeInspection } from '@hostbridge/core';
 
 /**
  * Git settings in the repository are written by the agent (mounted mode), so
@@ -94,9 +94,29 @@ export class HostGit implements GitPort {
     return list;
   }
 
-  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean }) {
+  async listBranches(repo: string): Promise<BranchList> {
+    const out = await this.#git(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+    const list: BranchList = { local: [], remote: [] };
+    for (const ref of out.split('\n')) {
+      if (ref.startsWith('refs/heads/')) list.local.push(ref.slice(11));
+      else if (ref.startsWith('refs/remotes/')) {
+        const rest = ref.slice(13);
+        const cut = rest.indexOf('/');
+        if (cut <= 0) continue;
+        const branch = rest.slice(cut + 1);
+        if (branch && branch !== 'HEAD') list.remote.push({ remote: rest.slice(0, cut), branch });
+      }
+    }
+    return list;
+  }
+
+  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean; track?: { remote: string; branch: string } }) {
     await mkdir(dirname(path), { recursive: true });
-    if (opts.create) {
+    if (opts.create && opts.track) {
+      // Full ref name: never ambiguous with a tag or a local branch.
+      const start = `refs/remotes/${opts.track.remote}/${opts.track.branch}`;
+      await this.#git(repo, ['worktree', 'add', '--track', '-b', branch, path, start]);
+    } else if (opts.create) {
       const info = await this.repoInfo(repo);
       await this.#git(repo, ['worktree', 'add', '-b', branch, path, info?.defaultBranch ?? 'HEAD']);
     } else {

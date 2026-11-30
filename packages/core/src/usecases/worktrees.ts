@@ -25,6 +25,16 @@ export interface DeletePreview {
   suggest: { deleteBranch: boolean; deleteRemoteBranch: boolean };
 }
 
+/** A branch a new worktree could be created for (no git worktree has it checked out). */
+export interface BranchSuggestion {
+  name: string;
+  local: boolean;
+  /** The remote that has a branch of this name (origin first), if any. */
+  remote: string | null;
+}
+
+const MAX_SUGGESTIONS = 1000;
+
 export interface DeleteOptions {
   deleteBranch: boolean;
   deleteRemoteBranch: boolean;
@@ -104,6 +114,25 @@ export function worktreeUseCases(deps: CoreDeps) {
         await provision(worktree.id);
       });
       return ok(worktree);
+    },
+
+    /** Branches for the *new worktree* field: local first, then remote-only, by name. */
+    async branchSuggestions(projectId: string): Promise<Result<BranchSuggestion[], DomainError>> {
+      const project = await deps.projects.get(projectId);
+      if (!project) return err(errors.projectNotFound(projectId));
+      const [branches, worktrees] = await Promise.all([deps.git.listBranches(project.hostPath), deps.git.worktreeList(project.hostPath)]);
+      const checkedOut = new Set(worktrees.map((w) => w.branch).filter((b): b is string => b !== null));
+      const byName = new Map<string, BranchSuggestion>();
+      for (const name of branches.local) byName.set(name, { name, local: true, remote: null });
+      for (const r of branches.remote) {
+        const known = byName.get(r.branch);
+        if (!known) byName.set(r.branch, { name: r.branch, local: false, remote: r.remote });
+        else if (!known.remote || r.remote === 'origin') known.remote = r.remote;
+      }
+      const list = [...byName.values()]
+        .filter((b) => !checkedOut.has(b.name) && !branchNameProblem(b.name))
+        .sort((a, b) => Number(b.local) - Number(a.local) || a.name.localeCompare(b.name));
+      return ok(list.slice(0, MAX_SUGGESTIONS));
     },
 
     /** What deleting would lose; shown before the user confirms. */
@@ -240,6 +269,22 @@ export function worktreeUseCases(deps: CoreDeps) {
         error: null,
       });
       return ok({ ...wt, sandbox: await deps.sandboxes.getByWorktree(worktreeId) });
+    },
+
+    /** Stops a sandbox to free resources; its agent link closes. Start brings both back. */
+    async stopSandbox(worktreeId: string): Promise<Result<{ worktreeId: string }, DomainError>> {
+      const wt = await deps.worktrees.get(worktreeId);
+      if (!wt) return err(errors.worktreeNotFound(worktreeId));
+      if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
+      const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+      if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
+      try {
+        if ((await deps.provider.status(sandbox.ref)) === 'running') await deps.provider.stop(sandbox.ref);
+      } catch (e) {
+        return err(toDomainError('sandbox.stop', e));
+      }
+      deps.events.publish({ type: 'SandboxStopped', at: now(), projectId: wt.projectId, worktreeId });
+      return ok({ worktreeId });
     },
 
     /** For editors: which worktree contains this folder, and how to open Claude in it. */

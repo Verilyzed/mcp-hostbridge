@@ -16,6 +16,7 @@ export type DomainEvent =
       error: string | null;
     }
   | { type: 'SandboxCreated'; at: string; projectId: string; worktreeId: string; sandboxName: string }
+  | { type: 'SandboxStopped'; at: string; projectId: string; worktreeId: string }
   | {
       type: 'SandboxIsolationChecked';
       at: string;
@@ -39,10 +40,12 @@ export type DomainEvent =
       type: 'CommandRunFinished';
       at: string;
       projectId: string;
+      worktreeId: string;
       runId: string;
       commandId: string;
       status: CommandRun['status'];
       exitCode: number | null;
+      durationMs: number | null;
     };
 
 export type DomainEventType = DomainEvent['type'];

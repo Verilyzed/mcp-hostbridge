@@ -46,6 +46,18 @@ describe('createWorktree', () => {
     expect(git.calls[0]).toBe('add /Users/dev/shop.worktrees/existing existing');
   });
 
+  it('checks out a branch that exists only on a remote, tracking it (origin first)', async () => {
+    const h = await project();
+    h.git.remoteBranches = [
+      { remote: 'fork', branch: 'MEA-12-login' },
+      { remote: 'origin', branch: 'MEA-12-login' },
+    ];
+    const created = await h.uc.createWorktree(h.projectId, 'MEA-12-login');
+    await h.tasks.idle();
+    expect(created.ok).toBe(true);
+    expect(h.git.calls[0]).toBe('add /Users/dev/shop.worktrees/MEA-12-login MEA-12-login (tracks origin/MEA-12-login)');
+  });
+
   it.each([['../evil'], ['-rf'], ['a b'], ['x.lock'], ['']])('rejects branch name %j', async (branch) => {
     const { uc, projectId } = await project();
     const r = await uc.createWorktree(projectId, branch);
@@ -76,6 +88,31 @@ describe('createWorktree', () => {
     await tasks.idle();
     view = await uc.getProject(projectId);
     expect(view.ok && view.value.worktrees.find((w) => w.id === id)?.state).toBe('ready');
+  });
+});
+
+describe('branchSuggestions', () => {
+  it('lists local then remote-only branches, without the ones already checked out', async () => {
+    const h = await withWorktree('feature/login');
+    h.git.remoteBranches = [
+      { remote: 'origin', branch: 'main' },
+      { remote: 'origin', branch: 'existing' },
+      { remote: 'upstream', branch: 'release/2' },
+      { remote: 'origin', branch: 'MEA-7' },
+      { remote: 'origin', branch: 'bad..name' },
+    ];
+    const r = await h.uc.branchSuggestions(h.projectId);
+    expect(r.ok && r.value).toEqual([
+      { name: 'existing', local: true, remote: 'origin' },
+      { name: 'MEA-7', local: false, remote: 'origin' },
+      { name: 'release/2', local: false, remote: 'upstream' },
+    ]);
+  });
+
+  it('fails for an unknown project', async () => {
+    const h = harness();
+    const r = await h.uc.branchSuggestions('nope');
+    expect(!r.ok && r.error.code).toBe('ProjectNotFound');
   });
 });
 
@@ -207,6 +244,15 @@ describe('editor support', () => {
     const r = await uc.startSandbox(worktreeId);
     expect(r.ok && r.value.sandbox?.isolation?.ok).toBe(true);
     expect(machine?.running).toBe(true);
+  });
+
+  it('stops a sandbox and says so, so its agent link is released', async () => {
+    const { uc, provider, worktreeId, events } = await withWorktree();
+    const machine = [...provider.machines.values()].find((m) => m.ref.name.includes('feature'));
+    const r = await uc.stopSandbox(worktreeId);
+    expect(r.ok).toBe(true);
+    expect(machine?.running).toBe(false);
+    expect(events.at(-1)).toMatchObject({ type: 'SandboxStopped', worktreeId });
   });
 
   it('reconcile reports orphans without changing anything', async () => {

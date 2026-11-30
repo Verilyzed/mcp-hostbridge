@@ -185,6 +185,9 @@ export class RelaySupervisor {
           if (targets.some((t) => t.worktreeId === e.worktreeId)) this.ensure(e.worktreeId, e.projectId);
         });
       } else this.release(e.worktreeId);
+    } else if (e.type === 'SandboxStopped') {
+      // Stopped on purpose: no retry loop; startSandbox brings the link back.
+      this.release(e.worktreeId);
     } else if (e.type === 'ProjectConfigChanged') {
       for (const c of this.#channels.values()) {
         if (c.status.projectId !== e.projectId) continue;

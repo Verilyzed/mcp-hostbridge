@@ -32,7 +32,14 @@ export function provisionWorktree(deps: CoreDeps) {
         const existing = (await deps.git.worktreeList(project.hostPath)).find((w) => w.path === worktree?.hostPath);
         if (!existing) {
           const create = !(await deps.git.branchExists(project.hostPath, worktree.branch));
-          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, { create });
+          // A branch that exists only on a remote is checked out tracking it (origin first).
+          let track: { remote: string; branch: string } | undefined;
+          if (create) {
+            const name = worktree.branch;
+            const remote = (await deps.git.listBranches(project.hostPath)).remote.filter((r) => r.branch === name);
+            track = remote.find((r) => r.remote === 'origin') ?? remote[0];
+          }
+          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, { create, ...(track ? { track } : {}) });
         }
         await done(step);
       }

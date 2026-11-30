@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-27 · phases 0–4 implemented
+Status: draft · 2026-11-30 · phases 0–5 implemented
 
 ## Overview
 
@@ -79,7 +79,7 @@ The VM sees the project folder and one network endpoint (the MCP server); all ho
 
 - **Web UI** — manage projects, VMs, palettes, approvals and the audit log.
 - **Daemon** — Fastify API with live updates (SSE), MCP server, command runner, SQLite store.
-- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 5; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
+- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 6; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
 - **VS Code extension** — asks the daemon which VM belongs to the open folder and opens a terminal into it.
 
 ## Internal architecture
@@ -207,7 +207,7 @@ Each ticket gets its own git worktree and its own VM, created from a branch name
 
 1. HostBridge checks the worktree first and shows what would be lost: uncommitted changes, untracked files, commits not pushed to any remote, and whether the branch is merged.
 2. After the user confirms, it stops and removes the VM, revokes its MCP token, runs `git worktree remove` and `git worktree prune`, and deletes the worktree folder.
-3. Optional, ticked by default only when the branch is merged: delete the local branch, and the remote branch.
+3. Optional: delete the local branch (ticked by default when none of its commits exist only on it) and the remote branch (ticked by default only when the branch is merged). The local branch is deleted with `git branch -D` after checking again that no commits exist only on it; git's own `-d` asks whether the branch is merged into the main folder's checkout, which a fresh branch often is not.
 4. Command logs and the audit trail for that worktree are kept, marked as archived.
 
 Deleting is blocked while a command from that worktree is still running or waiting for approval. "Commits not pushed" means commits that exist only on this branch (on no other branch and no remote), so deleting the branch would lose them; deleting anyway needs an explicit "discard" tick. A project with branch worktrees can only be removed after they are deleted.
@@ -216,7 +216,7 @@ On daemon start and every minute, the web UI shows a reconciliation of records a
 
 Both flows run as the worktree state machine described under *Internal architecture*: a failed step leaves the worktree in `failed` with the option to retry or clean up, never in a half-created state the UI doesn't know about.
 
-## Isolated mode (phase 5)
+## Isolated mode (phase 6)
 
 In isolated mode nothing is shared: the VM holds its own clone of the repository, and code moves between host and VM only through git.
 
@@ -226,7 +226,7 @@ In isolated mode nothing is shared: the VM holds its own clone of the repository
 - **MCP:** the same HostBridge MCP server is available, but palettes that act on host files are disabled by default, because the host copy may differ from the VM copy.
 - **Use when:** running untrusted code, long autonomous runs, or several agents on the same repo where shared files would collide.
 
-Isolated mode comes in phase 5, together with the Docker provider: create, copy in, open terminal, remove, and sync over git bundles.
+Isolated mode comes in phase 6, together with the Docker provider: create, copy in, open terminal, remove, and sync over git bundles.
 
 **Moving code (git bundles over the provider)**
 
@@ -453,8 +453,66 @@ Two VS Code integrations remove most of the friction: a button in the web app th
 
 **Other ideas**
 
-- Desktop notifications for approval requests and finished long-running commands.
 - Snapshot / reset VM to its post-bootstrap state.
+
+## Quality of life improvements (phase 5)
+
+Phases 0–4 made HostBridge work; phase 5 makes it pleasant with many tickets in flight. The project page today is one long page: every worktree is shown in full, followed by commands, palettes, login, requests and the audit log. With ten or more worktrees, finding the one you want means scrolling.
+
+Phase 5 changes only the web UI, the VS Code extension and read-only daemon endpoints. It adds no new way to run anything: every button calls an API that already exists, with the same checks and approvals.
+
+**Worktree list**
+
+- **Search:** a filter box above the worktrees that matches branch name and folder as you type. Press `/` to focus it and `Esc` to clear it. Matching text is highlighted, and "No worktree matches" offers *Create worktree for "<text>"*.
+- **Filters:** chips for state (*ready*, *failed*, *creating/deleting*) and sandbox (*running*, *stopped*). Combined with the search.
+- **Foldable worktrees:** each worktree is one row when folded: branch, state, sandbox status, and the quick actions below. Unfold to see sandbox details, logs and *Delete*.
+  - Folded by default once a project has more than 3 branch worktrees; the default worktree (main folder) stays pinned on top.
+  - *Fold all* / *Unfold all*.
+  - A failed worktree, or one waiting for approval, unfolds by itself.
+- **Sort:** most recently used (default), branch name, or state.
+- **Quick actions on the folded row:** *Open in VS Code*, *Open Claude* (copies the terminal command), copy branch name, copy folder path, start/stop sandbox.
+  - *Stop* is new (`POST /api/worktrees/:id/stop`). It publishes `SandboxStopped`, and the relay supervisor releases the agent link instead of retrying; *Start* proves isolation again and brings the link back.
+  - "Running" means the agent link is up.
+- **Badges:** pending approvals or command requests per worktree, so you see which one is waiting without unfolding.
+
+**Project page**
+
+- **Foldable sections:** *Host commands*, *Palettes*, *Claude login*, *Command requests* and *Audit log* fold like worktrees. Only *Worktrees* is open by default.
+- **Section bar:** a sticky bar with links to each section and counts (for example *Commands 24*, *Requests 1 pending*).
+- **Audit log filters:** by worktree, command, status (finished, failed, denied) and free text over command id and arguments.
+
+**Creating worktrees**
+
+- Branch name suggestions while typing: local and remote branches that have no worktree yet (new endpoint `GET /api/projects/:id/branches`, read-only).
+- A branch that exists only on a remote is checked out tracking it (`git worktree add --track -b <branch> … refs/remotes/<remote>/<branch>`, origin first) instead of becoming a new branch from the default branch.
+- Clear feedback when the branch already has a worktree: a link to it instead of an error.
+- After create, the new worktree is unfolded and scrolled into view; *Open in VS Code* is enabled as soon as it is ready.
+
+**Projects list and navigation**
+
+- Search over projects, plus per project: worktree count, running sandboxes, pending approvals.
+- **Jump to (⌘K):** a quick switcher over projects and worktrees. Enter opens the project with that worktree unfolded; ⌘Enter opens it in VS Code.
+- Deep links: `#/project/<id>?worktree=<id>` opens the page with that worktree unfolded, so the VS Code extension and notifications can link straight to it.
+
+**Notifications**
+
+- Browser notifications (opt-in on the Settings page; `CommandRunFinished` now carries `worktreeId` and `durationMs` for this) for new approvals and command requests, and for host commands that ran longer than 30 seconds and have finished. Clicking one opens the deep link.
+- The page title shows the number waiting, e.g. `(2) HostBridge`.
+
+**VS Code extension**
+
+- *HostBridge: Switch Worktree…*: a quick pick with the same search as the web UI that opens the worktree in a new window.
+- The status bar shows the branch of the open worktree next to the sandbox status.
+
+**Where the state lives**
+
+Fold state, filters, sort order and the notification opt-in are per-viewer conveniences, stored in the browser's `localStorage` (wrapped so the UI still works when storage is unavailable). Nothing of it goes into the database or `project.json`, and the daemon's behaviour does not depend on it.
+
+**Candidates, not committed for phase 5**
+
+- Stop sandboxes that were idle for a configurable time (opt-in per project), and *Stop all sandboxes*.
+- Bulk delete of merged worktrees with one combined preview.
+- Rename a worktree's branch from the UI.
 
 ## Tech stack and repo layout
 
@@ -596,7 +654,8 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 2 · Editor + worktrees ✅ built, check pending | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click (`pnpm phase2:check` on the Mac, then the extension by hand) |
 | 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and the agent runs `flutter_devices` on the host over MCP (`pnpm phase3:check` on the Mac) |
 | 4 · Command requests ✅ built, check pending | `request_command` MCP tool · review UI with risk hints and edit before approve · approve once / always (saved as project override) / deny · rate limit, expiry, audit · *Sign in with Claude subscription* button · per-project opt-out of the shared login | Claude proposes a host command, the user approves it once and then always, and it shows up as a project command (`pnpm phase4:check` on the Mac) |
-| 5 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove · sync with git bundles over the provider (copy in, update, bring back into `refs/remotes/hb-<sandbox>/*`) · *Push* from the host · no git credentials or SSH agent in the VM · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox, the branch comes back to the host and is pushed with the host's credentials, and the sandbox holds no git credentials (`pnpm phase5:check`) |
+| 5 · Quality of life ✅ built, check pending | Worktree search, filters, sort and folding, with quick actions on the folded row · foldable project sections with a section bar · audit log filters · branch suggestions when creating a worktree · projects search, ⌘K jump-to and deep links · opt-in browser notifications · *Switch Worktree…* in the VS Code extension | A project with 20 worktrees: typing part of a branch name finds it, worktrees are folded by default, fold state survives a reload, and a notification opens the right worktree (web tests for the filter and fold logic, then by hand) |
+| 6 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove · sync with git bundles over the provider (copy in, update, bring back into `refs/remotes/hb-<sandbox>/*`) · *Push* from the host · no git credentials or SSH agent in the VM · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox, the branch comes back to the host and is pushed with the host's credentials, and the sandbox holds no git credentials (`pnpm phase6:check`) |
 
 Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs), per-project read-only git tokens for private submodules in isolated VMs.
 

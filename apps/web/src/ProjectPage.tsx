@@ -1,13 +1,14 @@
-import { type CommandInfo, type CommandRun, diffPalettes, type ProjectView, type WorktreeView } from '@hostbridge/core';
+import { type CommandInfo, type CommandRun, diffPalettes, type ProjectView } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api, type StoredPalette } from './api';
 import { RequestStatus } from './Requests';
-import { Argv, Chip, ConfirmButton, CopyText, ErrorText, PolicyChip, time } from './ui';
+import { useStored } from './storage';
+import { Argv, Chip, ConfirmButton, ErrorText, FoldSection, openSection, PolicyChip, time } from './ui';
+import { WorktreesSection } from './Worktrees';
+import { EMPTY_RUN_FILTER, filterRuns, type RunFilter, type RunOutcome } from './worktree-list';
 
-const stateTone = { ready: 'ok', creating: 'warn', deleting: 'warn', failed: 'bad' } as const;
-
-export function ProjectPage({ id }: { id: string }) {
+export function ProjectPage({ id, focusWorktree = null }: { id: string; focusWorktree?: string | null }) {
   const project = useQuery({ queryKey: ['project', id], queryFn: () => api.project(id) });
   const qc = useQueryClient();
   const remove = useMutation({
@@ -50,268 +51,52 @@ export function ProjectPage({ id }: { id: string }) {
       </section>
       <ErrorText error={remove.error} />
 
+      <SectionBar project={p} />
       {p.configDrift !== 'none' && <ConfigReview project={p} />}
-      <WorktreesSection project={p} />
+      <WorktreesSection project={p} focusId={focusWorktree} />
       <CommandsPanel project={p} />
       <PalettesPanel project={p} />
       <ClaudeLoginPanel project={p} />
       <RequestHistory projectId={p.id} />
-      <AuditLog projectId={p.id} />
+      <AuditLog project={p} />
     </div>
   );
 }
 
-function WorktreesSection({ project: p }: { project: ProjectView }) {
-  const qc = useQueryClient();
-  const [branch, setBranch] = useState('');
-  const create = useMutation({
-    mutationFn: () => api.createWorktree(p.id, branch.trim()),
-    onSuccess: () => setBranch(''),
-    onSettled: () => qc.invalidateQueries(),
-  });
+/** Sticky links to each part of the page, with counts. */
+function SectionBar({ project: p }: { project: ProjectView }) {
+  const commands = useQuery({ queryKey: ['commands', p.id], queryFn: () => api.commands(p.id) });
+  const requests = useQuery({ queryKey: ['requests', p.id], queryFn: () => api.projectRequests(p.id) });
+  const runs = useQuery({ queryKey: ['runs', p.id], queryFn: () => api.runs(p.id) });
+  const pendingRequests = requests.data?.filter((r) => r.status === 'pending').length ?? 0;
+  const items: { id: string; label: string; meta?: string; hot?: boolean }[] = [
+    { id: 'worktrees', label: 'Worktrees', meta: String(p.worktrees.length) },
+    { id: 'commands', label: 'Commands', meta: commands.data ? String(commands.data.commands.length) : undefined },
+    { id: 'palettes', label: 'Palettes', meta: String(p.config.palettes.length) },
+    { id: 'login', label: 'Claude login' },
+    ...((requests.data?.length ?? 0) > 0
+      ? [{ id: 'requests', label: 'Requests', meta: pendingRequests ? `${pendingRequests} pending` : String(requests.data?.length), hot: pendingRequests > 0 }]
+      : []),
+    { id: 'audit', label: 'Audit log', meta: runs.data ? String(runs.data.length) : undefined },
+  ];
   return (
-    <section className="stack">
-      <div className="section-head">
-        <h2>Worktrees</h2>
-        <form
-          className="row wrap-row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (branch.trim()) create.mutate();
-          }}
+    <nav className="section-bar" aria-label="Sections of this project">
+      {items.map((i) => (
+        <button
+          key={i.id}
+          type="button"
+          className={`ghost small${i.hot ? ' hot' : ''}`}
+          onClick={() =>
+            i.id === 'worktrees'
+              ? document.getElementById('section-worktrees')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              : openSection(i.id)
+          }
         >
-          <input
-            id="new-branch"
-            aria-label="Branch name for a new worktree"
-            placeholder="feature/JIRA-123-login"
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-            spellCheck={false}
-          />
-          <button type="submit" className="primary" disabled={!branch.trim() || create.isPending}>
-            New worktree + sandbox
-          </button>
-        </form>
-      </div>
-      <ErrorText error={create.error} />
-      {p.worktrees.map((w) => (
-        <SandboxPanel key={w.id} project={p} worktree={w} />
+          {i.label}
+          {i.meta && <span className="count">{i.meta}</span>}
+        </button>
       ))}
-    </section>
-  );
-}
-
-function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
-  const qc = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const preview = useQuery({ queryKey: ['delete-preview', w.id], queryFn: () => api.deletePreview(w.id), enabled: open });
-  const [choice, setChoice] = useState<{ deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean } | null>(null);
-  const opts = choice ?? {
-    deleteBranch: preview.data?.suggest.deleteBranch ?? false,
-    deleteRemoteBranch: preview.data?.suggest.deleteRemoteBranch ?? false,
-    discardChanges: false,
-  };
-  const del = useMutation({ mutationFn: () => api.deleteWorktree(w.id, opts), onSettled: () => qc.invalidateQueries() });
-  if (!open) {
-    return (
-      <button type="button" className="danger" disabled={w.state === 'creating' || w.state === 'deleting'} onClick={() => setOpen(true)}>
-        Delete worktree…
-      </button>
-    );
-  }
-  const i = preview.data?.inspection;
-  const inspectionError = preview.data?.inspectionError ?? null;
-  const losesWork = !!inspectionError || (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || (opts.deleteBranch && i.unpushed > 0)));
-  return (
-    <div className="preview">
-      <h3>Delete {w.branch}?</h3>
-      {preview.isLoading && <p className="muted">Checking the worktree…</p>}
-      {preview.data && i && (
-        <>
-          {inspectionError ? (
-            <p className="error">
-              Git could not check this worktree, so it is unknown what deleting would lose: <code>{inspectionError}</code>
-            </p>
-          ) : (
-          <ul className="checks">
-            <li className={i.uncommitted.length ? 'bad' : 'ok'}>
-              <span aria-hidden="true">{i.uncommitted.length ? '✗' : '✓'}</span>{' '}
-              {i.uncommitted.length ? `${i.uncommitted.length} uncommitted change(s)` : 'No uncommitted changes'}
-              <FileList files={i.uncommitted} />
-            </li>
-            <li className={i.untracked.length ? 'bad' : 'ok'}>
-              <span aria-hidden="true">{i.untracked.length ? '✗' : '✓'}</span>{' '}
-              {i.untracked.length ? `${i.untracked.length} untracked file(s)` : 'No untracked files'}
-              <FileList files={i.untracked} />
-            </li>
-            <li className={i.unpushed ? 'bad' : 'ok'}>
-              <span aria-hidden="true">{i.unpushed ? '✗' : '✓'}</span>{' '}
-              {i.unpushed ? `${i.unpushed} commit(s) only on this branch` : 'Every commit is on another branch or a remote'}
-            </li>
-            {i.merged ? (
-              <li className="ok">
-                <span aria-hidden="true">✓</span> Merged into the default branch
-              </li>
-            ) : (
-              <li className="muted">
-                <span aria-hidden="true">·</span> Not merged into the default branch
-                {i.unpushed === 0 && ' (nothing is lost: its commits are on other branches or a remote)'}
-              </li>
-            )}
-          </ul>
-          )}
-          {preview.data.activeRuns > 0 && <p className="error">A host command from this worktree is still running or waiting.</p>}
-          <label className="toggle" htmlFor={`del-branch-${w.id}`}>
-            <input id={`del-branch-${w.id}`} type="checkbox" checked={opts.deleteBranch} onChange={(e) => setChoice({ ...opts, deleteBranch: e.target.checked })} />
-            Delete the local branch {w.branch}
-          </label>
-          <label className="toggle" htmlFor={`del-remote-${w.id}`}>
-            <input
-              id={`del-remote-${w.id}`}
-              type="checkbox"
-              disabled={!i.upstream}
-              checked={opts.deleteRemoteBranch && !!i.upstream}
-              onChange={(e) => setChoice({ ...opts, deleteRemoteBranch: e.target.checked })}
-            />
-            {i.upstream ? `Delete the remote branch ${i.upstream.remote}/${i.upstream.branch}` : 'No remote branch'}
-          </label>
-          {losesWork && (
-            <label className="toggle error" htmlFor={`del-discard-${w.id}`}>
-              <input id={`del-discard-${w.id}`} type="checkbox" checked={opts.discardChanges} onChange={(e) => setChoice({ ...opts, discardChanges: e.target.checked })} />
-              {inspectionError ? 'Delete anyway (force), whatever is in it' : 'Discard the work listed above'}
-            </label>
-          )}
-          <p className="muted small">The sandbox is deleted. The audit log keeps this worktree's command runs.</p>
-          <div className="row">
-            <button
-              type="button"
-              className="danger solid"
-              disabled={del.isPending || preview.data.activeRuns > 0 || (losesWork && !opts.discardChanges)}
-              onClick={() => del.mutate()}
-            >
-              {del.isPending ? 'Deleting…' : 'Delete worktree and sandbox'}
-            </button>
-            <button type="button" className="ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-          </div>
-        </>
-      )}
-      <ErrorText error={preview.error ?? del.error} />
-    </div>
-  );
-}
-
-function SandboxPanel({ worktree: w }: { project: ProjectView; worktree: WorktreeView }) {
-  const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries();
-  const retry = useMutation({ mutationFn: () => api.retry(w.id), onSettled: refresh });
-  const verify = useMutation({ mutationFn: () => api.verify(w.id), onSettled: refresh });
-  const start = useMutation({ mutationFn: () => api.startSandbox(w.id), onSettled: refresh });
-  const channels = useQuery({ queryKey: ['channels'], queryFn: api.channels, refetchInterval: 5_000 });
-  const channel = channels.data?.find((c) => c.worktreeId === w.id);
-  const report = w.sandbox?.isolation;
-  const steps = [...(w.isDefault ? [] : (['git.worktree'] as const)), 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap'] as const;
-  const stepLabel = {
-    'git.worktree': 'git worktree add',
-    'sandbox.create': 'Create sandbox',
-    'sandbox.start': 'Start',
-    'sandbox.verify': 'Prove isolation',
-    'sandbox.bootstrap': 'Install Claude Code',
-  };
-
-  return (
-    <section className="panel">
-      <div className="section-head">
-        <h3 className="worktree-title">
-          {w.isDefault ? 'Main folder' : <code>{w.branch}</code>} <code className="muted path small">{w.hostPath}</code>
-        </h3>
-        <span className="row">
-          <Chip tone={stateTone[w.state]}>{w.state}</Chip>
-          {w.state === 'ready' && (
-            <Chip tone={channel?.state === 'connected' ? 'ok' : channel?.state === 'retrying' ? 'bad' : 'warn'} title={channel?.lastError ?? undefined}>
-              agent link {channel?.state ?? 'down'}
-              {channel?.state === 'connected' && channel.sessions > 0 ? ` · ${channel.sessions} session${channel.sessions === 1 ? '' : 's'}` : ''}
-            </Chip>
-          )}
-        </span>
-      </div>
-
-      {(w.state === 'creating' || w.state === 'failed') && (
-        <ol className="steps">
-          {steps.map((s) => {
-            const done = w.completedSteps.includes(s);
-            const current = !done && steps.find((x) => !w.completedSteps.includes(x)) === s;
-            return (
-              <li key={s} className={done ? 'done' : current ? (w.state === 'failed' ? 'failed' : 'current') : ''}>
-                {stepLabel[s]}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      {w.lastError && <p className="error">{w.lastError}</p>}
-      {channel?.state === 'retrying' && channel.lastError && <p className="muted small">Agent link: {channel.lastError}</p>}
-
-      {w.sandbox && (
-        <dl className="facts">
-          <dt>Machine</dt>
-          <dd>
-            <code>{w.sandbox.ref.name}</code>
-          </dd>
-          <dt>Folder in sandbox</dt>
-          <dd>
-            <code>{w.sandbox.guestPath}</code>
-          </dd>
-          {w.state === 'ready' && (
-            <>
-              <dt>Open Claude</dt>
-              <dd>
-                <CopyText text={`orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} hostbridge-claude`} />
-              </dd>
-            </>
-          )}
-        </dl>
-      )}
-
-      {report && (
-        <details open={!report.ok}>
-          <summary>
-            Isolation {report.ok ? 'proven' : 'FAILED'} <span className="muted small">· checked {time(report.checkedAt)}</span>
-          </summary>
-          <ul className="checks">
-            {report.checks.map((c) => (
-              <li key={c.id} className={c.ok ? 'ok' : 'bad'}>
-                <span aria-hidden="true">{c.ok ? '✓' : '✗'}</span> {c.detail}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-      <div className="row">
-        <a className="button secondary" href={`vscode://file${encodeURI(w.hostPath)}?windowId=_blank`}>
-          Open in VS Code
-        </a>
-        {w.state === 'ready' && channel?.state !== 'connected' && (
-          <button type="button" className="secondary" onClick={() => start.mutate()} disabled={start.isPending}>
-            {start.isPending ? 'Starting…' : 'Start sandbox'}
-          </button>
-        )}
-        {w.state === 'ready' && (
-          <button type="button" className="secondary" onClick={() => verify.mutate()} disabled={verify.isPending}>
-            {verify.isPending ? 'Checking…' : 'Check isolation again'}
-          </button>
-        )}
-        {w.state === 'failed' && (
-          <button type="button" className="primary" onClick={() => retry.mutate()} disabled={retry.isPending}>
-            Retry
-          </button>
-        )}
-      </div>
-      <ErrorText error={retry.error ?? verify.error ?? start.error} />
-      {!w.isDefault && <DeleteWorktree worktree={w} />}
-    </section>
+    </nav>
   );
 }
 
@@ -397,15 +182,19 @@ function CommandsPanel({ project: p }: { project: ProjectView }) {
   const locked = p.configDrift !== 'none';
 
   return (
-    <section className="panel">
-      <div className="section-head">
-        <h2>Host commands</h2>
-        {(commands.data?.commands.length ?? 0) > 0 && (
+    <FoldSection
+      id="commands"
+      title="Host commands"
+      meta={commands.data ? `${commands.data.commands.length}` : undefined}
+      attention={(commands.data?.problems.length ?? 0) > 0}
+      actions={
+        (commands.data?.commands.length ?? 0) > 0 && (
           <a className="button secondary small" href={`/api/projects/${p.id}/export`} download>
             Export as palette
           </a>
-        )}
-      </div>
+        )
+      }
+    >
       {commands.data?.problems.map((m) => (
         <p key={m} className="error">
           {m}
@@ -442,7 +231,7 @@ function CommandsPanel({ project: p }: { project: ProjectView }) {
         Also show each command to the agent as its own tool (besides <code>run_command</code>)
       </label>
       <ErrorText error={setMcp.error} />
-    </section>
+    </FoldSection>
   );
 }
 
@@ -537,9 +326,13 @@ function PalettesPanel({ project: p }: { project: ProjectView }) {
   const chosen = choice ? library.data?.find((s) => `${s.palette.id}@${s.palette.version}` === choice) : undefined;
   const installedVersion = chosen ? p.config.palettes.find((r) => r.id === chosen.palette.id) : undefined;
 
+  const updateCount = updates.data?.length ?? 0;
   return (
-    <section className="panel">
-      <h2>Palettes</h2>
+    <FoldSection
+      id="palettes"
+      title="Palettes"
+      meta={`${p.config.palettes.length} installed${updateCount ? ` · ${updateCount} update${updateCount === 1 ? '' : 's'}` : ''}`}
+    >
       {locked && <p className="muted">Review the change to project.json above before changing palettes.</p>}
       {p.config.palettes.length > 0 && (
         <ul className="installed">
@@ -592,7 +385,7 @@ function PalettesPanel({ project: p }: { project: ProjectView }) {
         />
       )}
       <ErrorText error={install.error ?? uninstall.error} />
-    </section>
+    </FoldSection>
   );
 }
 
@@ -660,8 +453,7 @@ function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
   const login = useQuery({ queryKey: ['claude-login'], queryFn: api.claudeLogin });
   const set = useMutation({ mutationFn: (shared: boolean) => api.setSharedLogin(p.id, shared), onSettled: () => qc.invalidateQueries() });
   return (
-    <section className="panel">
-      <h2>Claude login</h2>
+    <FoldSection id="login" title="Claude login" meta={p.sharedClaudeLogin ? 'shared login' : 'own login per sandbox'}>
       <label className="toggle" htmlFor="shared-login">
         <input
           id="shared-login"
@@ -681,16 +473,16 @@ function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
         <a href="#/settings">Settings</a>
       </p>
       <ErrorText error={set.error} />
-    </section>
+    </FoldSection>
   );
 }
 
 function RequestHistory({ projectId }: { projectId: string }) {
   const requests = useQuery({ queryKey: ['requests', projectId], queryFn: () => api.projectRequests(projectId) });
   if (!requests.data?.length) return null;
+  const pending = requests.data.filter((r) => r.status === 'pending').length;
   return (
-    <section className="panel">
-      <h2>Command requests</h2>
+    <FoldSection id="requests" title="Command requests" meta={pending ? `${pending} pending` : String(requests.data.length)} attention={pending > 0}>
       <p className="muted small">Commands Claude asked for that no palette offered.</p>
       <ul className="library">
         {requests.data.map((r) => (
@@ -711,17 +503,77 @@ function RequestHistory({ projectId }: { projectId: string }) {
         ))}
       </ul>
       <ErrorText error={requests.error} />
-    </section>
+    </FoldSection>
   );
 }
 
-function AuditLog({ projectId }: { projectId: string }) {
-  const runs = useQuery({ queryKey: ['runs', projectId], queryFn: () => api.runs(projectId) });
+const outcomeLabel: Record<RunOutcome, string> = { ok: 'Succeeded', failed: 'Failed', denied: 'Denied', open: 'Running / waiting' };
+
+function AuditLog({ project: p }: { project: ProjectView }) {
+  const runs = useQuery({ queryKey: ['runs', p.id], queryFn: () => api.runs(p.id) });
+  const [filter, setFilter] = useStored<RunFilter>(`audit-filter:${p.id}`, EMPTY_RUN_FILTER);
+  const all = runs.data ?? [];
+  const shown = filterRuns(all, filter);
+  const commandIds = [...new Set(all.map((r) => r.commandId))].sort();
+  // Runs keep their branch after the worktree is deleted; offer both live and archived ones.
+  const worktrees = new Map<string, string>();
+  for (const r of all) worktrees.set(r.worktreeId, r.branch ?? 'Main folder');
+  for (const w of p.worktrees) worktrees.set(w.id, w.branch ?? 'Main folder');
+  const filtering = filter.worktreeId || filter.commandId || filter.outcome || filter.text.trim();
   return (
-    <section className="panel">
-      <h2>Audit log</h2>
-      {runs.data?.length === 0 && <p className="muted">No commands have run yet.</p>}
-      {(runs.data?.length ?? 0) > 0 && (
+    <FoldSection id="audit" title="Audit log" meta={runs.data ? `last ${all.length}` : undefined}>
+      {all.length === 0 && <p className="muted">No commands have run yet.</p>}
+      {all.length > 0 && (
+        <div className="list-tools">
+          <input
+            id={`audit-search-${p.id}`}
+            type="search"
+            className="search"
+            aria-label="Search the audit log by command, arguments or branch"
+            placeholder="Search command, arguments, branch"
+            value={filter.text}
+            onChange={(e) => setFilter((f) => ({ ...f, text: e.target.value }))}
+          />
+          <select id={`audit-worktree-${p.id}`} aria-label="Worktree" value={filter.worktreeId} onChange={(e) => setFilter((f) => ({ ...f, worktreeId: e.target.value }))}>
+            <option value="">All worktrees</option>
+            {[...worktrees].map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <select id={`audit-command-${p.id}`} aria-label="Command" value={filter.commandId} onChange={(e) => setFilter((f) => ({ ...f, commandId: e.target.value }))}>
+            <option value="">All commands</option>
+            {commandIds.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+          <select
+            id={`audit-outcome-${p.id}`}
+            aria-label="Outcome"
+            value={filter.outcome}
+            onChange={(e) => setFilter((f) => ({ ...f, outcome: e.target.value as RunFilter['outcome'] }))}
+          >
+            <option value="">Any outcome</option>
+            {(Object.keys(outcomeLabel) as RunOutcome[]).map((o) => (
+              <option key={o} value={o}>
+                {outcomeLabel[o]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {filtering && (
+        <p className="muted small">
+          {shown.length} of {all.length} shown ·{' '}
+          <button type="button" className="link" onClick={() => setFilter(EMPTY_RUN_FILTER)}>
+            Clear filters
+          </button>
+        </p>
+      )}
+      {shown.length > 0 && (
         <div className="table-wrap">
           <table className="audit">
             <thead>
@@ -734,9 +586,12 @@ function AuditLog({ projectId }: { projectId: string }) {
               </tr>
             </thead>
             <tbody>
-              {runs.data?.map((r) => (
+              {shown.map((r) => (
                 <tr key={r.id}>
-                  <td className="nowrap small">{time(r.startedAt)}</td>
+                  <td className="nowrap small">
+                    {time(r.startedAt)}
+                    {r.branch && <div className="muted small">{r.branch}</div>}
+                  </td>
                   <td>
                     <details>
                       <summary>
@@ -759,23 +614,6 @@ function AuditLog({ projectId }: { projectId: string }) {
         </div>
       )}
       <ErrorText error={runs.error} />
-    </section>
-  );
-}
-
-/** The files behind a count, so a surprising "uncommitted" can be checked. */
-function FileList({ files }: { files: string[] }) {
-  if (!files.length) return null;
-  const shown = files.slice(0, 20);
-  return (
-    <details className="small">
-      <summary>Show files</summary>
-      <ul className="argv">
-        {shown.map((f) => (
-          <li key={f}>{f}</li>
-        ))}
-        {files.length > shown.length && <li className="muted">…and {files.length - shown.length} more</li>}
-      </ul>
-    </details>
+    </FoldSection>
   );
 }
