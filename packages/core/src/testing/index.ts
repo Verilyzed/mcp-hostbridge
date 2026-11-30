@@ -243,7 +243,7 @@ export class FakeGit implements GitPort {
   readonly repos = new Map<string, { info: RepoInfo; branches: Set<string>; worktrees: Map<string, string> }>();
   readonly calls: string[] = [];
   inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null };
-  failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote', string>> = {};
+  failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote' | 'inspect', string>> = {};
 
   addRepo(topLevel: string, branches: string[] = ['main']) {
     this.repos.set(topLevel, {
@@ -291,7 +291,11 @@ export class FakeGit implements GitPort {
     this.calls.push(`prune ${repo}`);
   }
   async inspect(_path: string, _branch: string, _default: string | null) {
+    this.#fail('inspect');
     return JSON.parse(JSON.stringify(this.inspection)) as WorktreeInspection;
+  }
+  async commitsOnlyOn(_repo: string, _branch: string) {
+    return this.inspection.unpushed;
   }
   async deleteBranch(repo: string, branch: string, opts: { force: boolean }) {
     this.calls.push(`branch -${opts.force ? 'D' : 'd'} ${branch}`);

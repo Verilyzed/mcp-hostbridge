@@ -220,13 +220,46 @@ Both flows run as the worktree state machine described under *Internal architect
 
 In isolated mode nothing is shared: the VM holds its own clone of the repository, and code moves between host and VM only through git.
 
-- **Setup:** HostBridge clones the project (or a worktree branch) into the VM, e.g. `/home/dev/<project>`.
-- **Sync:** the agent commits and pushes to a branch; the host pulls. Optional: HostBridge adds the VM as a git remote on the host so no external server is needed.
+- **Setup:** HostBridge copies the project's commits into the VM (see *Moving code*) and checks out the branch in `/workspace`, which is a folder in the VM, not a mount.
+- **Sync:** the agent commits locally in the VM; HostBridge brings the commits back to the host on request. No git server sits in between.
 - **Editing:** the host VS Code connects over Remote-SSH to the VM folder, or the user keeps the host folder open and uses the VS Code extension to open the in-VM Claude terminal (see *Quality of life*).
 - **MCP:** the same HostBridge MCP server is available, but palettes that act on host files are disabled by default, because the host copy may differ from the VM copy.
 - **Use when:** running untrusted code, long autonomous runs, or several agents on the same repo where shared files would collide.
 
-Isolated mode comes in phase 5, together with the Docker provider: create, clone, open terminal, remove, and sync over git (the VM as a git remote of the host repo).
+Isolated mode comes in phase 5, together with the Docker provider: create, copy in, open terminal, remove, and sync over git bundles.
+
+**Moving code (git bundles over the provider)**
+
+Isolated VMs cannot reach the host, so the host starts every transfer through the provider (`orbctl run`, `docker exec`). A git bundle is a single file of commits: pure data, so the host never runs a program inside the VM to read it, and it works the same for every provider.
+
+```mermaid
+flowchart LR
+  subgraph Host
+    O["origin<br/>(GitHub, host credentials)"] <-- "fetch / push" --> R["Host repo"]
+  end
+  subgraph VM["Sandbox (isolated)"]
+    W["/workspace<br/>own clone"]
+  end
+  R -- "bundle in (stdin)" --> W
+  W -- "bundle out (stdout)" --> R
+```
+
+| Step | Who | How |
+|---|---|---|
+| First copy | Host | `git fetch origin` with the host's credentials, then `git bundle create - <branch> …` piped into the VM; the VM runs `git clone` from the bundle file and checks out the branch |
+| Update the VM | Host | Host fetches `origin`; an incremental bundle (`^<last sent>`) goes in; the VM fetches it into `refs/remotes/host/*`; the agent merges or rebases itself |
+| Bring work back | Host | The VM writes `git bundle create - <branches>` to stdout; the host runs `git bundle verify` and fetches it into `refs/remotes/hb-<sandbox>/*`, never into the user's own branches |
+| Push / pull request | Host | *Push* button (or `git-host` / `gh` palette commands with approval): pushes `refs/remotes/hb-<sandbox>/<branch>` to `origin` as `<branch>` with the host's credentials |
+
+- Bundles from the VM are treated like a fetch from a stranger's fork: size limit (`HB_BUNDLE_MAX_MB`, default 500), `git bundle verify` first, only `refs/heads/*` are taken, branch names checked like worktree branches, and the usual HostBridge git hardening applies (no hooks, no filters, no repo-local `credential.*`). Nothing is checked out on the host automatically.
+- Not chosen: the VM as a live git remote (`ext::orb … git-upload-pack`). It needs the `ext::` transport that HostBridge refuses on purpose, and it would run the VM's own `git-upload-pack`, which the agent can replace.
+
+**Git credentials: none in the VM**
+
+- The VM gets no git credentials: no token, no `~/.git-credentials`, no credential helper, no `origin` URL with credentials, and no SSH agent (the isolation probe fails if one is visible, for OrbStack and Docker alike). Everything that talks to GitHub runs on the host with the host's own credentials.
+- Only `user.name` and `user.email` are copied from the host's git config, so commits carry the right author. Nothing else from `~/.gitconfig` goes in.
+- Commits are not signed in the VM; signing keys stay on the host.
+- Private submodules and private git dependencies are not supported in the VM (not needed by the team). If that changes later: a narrow, read-only per-project token in the Keychain, handed out over the relay by a `hostbridge-git-credential` helper for allowed hosts only, like the Claude login.
 
 ## HostBridge MCP server
 
@@ -544,6 +577,8 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Agent uses `request_command` to talk the user into a dangerous command | Same palette rules as imports (no shell strings, constrained params); risk hints; edit before approving; `auto` blocked for high-risk kept commands; one pending request per sandbox, 10 per hour; tool description tells the agent not to work around denials |
 | Agent plants symlinks (`.hostbridge`, path arguments) to reach host files | No-follow reads, `O_EXCL` writes, path params resolved and confined to the project |
 | An allowed command runs code the agent wrote (build scripts, compose files, git hooks) | Approval `ask` by default for such commands; `git-host` disables hooks; documented per palette |
+| Agent steals git credentials to push or read other repos | Isolated mode: the VM has no git credentials and no SSH agent; fetch and push run on the host. Mounted mode: the same, through `git-host` with approval |
+| Malicious bundle from an isolated VM (huge, odd refs, crafted objects) | Size limit, `git bundle verify`, only `refs/heads/*` with checked names, fetched into `refs/remotes/hb-<sandbox>/*`, never checked out automatically; usual git hardening |
 | Agent plants git hooks, `core.fsmonitor`, filter drivers or credential helpers in `.git/config`, which host git would run | Every HostBridge git call sets `core.hooksPath=/dev/null`, `core.fsmonitor=false`, blanks every configured filter driver and refuses `ext::`/`file` transports; remote operations refuse repo-local `credential.*`, `core.sshCommand`, `url.*`, `http.*` settings and non-https/ssh remotes. Tested with planted traps |
 | Agent writes a malicious file the host later executes (git hooks, `package.json` scripts, `.vscode/tasks.json`) | Warn on changes to these files in the web UI; option to mount `.git/hooks` read-only |
 | Web UI hijacked by a website (CSRF / DNS rebinding) | Daemon checks `Origin` and `Host`, requires a local session token for UI calls |
@@ -561,9 +596,9 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 2 · Editor + worktrees ✅ built, check pending | Open in VS Code · VS Code extension · Marketplace sources · Worktree + VM from a branch name · Full worktree delete | Claude opens from the IDE; a ticket's worktree is created and removed in one click (`pnpm phase2:check` on the Mac, then the extension by hand) |
 | 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and the agent runs `flutter_devices` on the host over MCP (`pnpm phase3:check` on the Mac) |
 | 4 · Command requests ✅ built, check pending | `request_command` MCP tool · review UI with risk hints and edit before approve · approve once / always (saved as project override) / deny · rate limit, expiry, audit · *Sign in with Claude subscription* button · per-project opt-out of the shared login | Claude proposes a host command, the user approves it once and then always, and it shows up as a project command (`pnpm phase4:check` on the Mac) |
-| 5 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove, sync over git (VM as a git remote of the host repo) · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox and the host pulls the branch (`pnpm phase5:check`) |
+| 5 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove · sync with git bundles over the provider (copy in, update, bring back into `refs/remotes/hb-<sandbox>/*`) · *Push* from the host · no git credentials or SSH agent in the VM · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox, the branch comes back to the host and is pushed with the host's credentials, and the sandbox holds no git credentials (`pnpm phase5:check`) |
 
-Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs).
+Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs), per-project read-only git tokens for private submodules in isolated VMs.
 
 Phases run in order; each closes when its "done when" check passes end to end on a real project.
 
@@ -571,6 +606,7 @@ Phases run in order; each closes when its "done when" check passes end to end on
 
 - [x] How do we stop OrbStack sharing `/Users`? **Isolated OrbStack machines** (`--isolated --mount <project>:/workspace`), checked by an isolation probe on every create. See *Mounted mode*.
 - [x] How does the agent reach the MCP server from an isolated machine? **A relay the daemon starts with `orbctl run`**, with a stdio shim for Claude Code. See *HostBridge MCP server*.
+- [x] Git credentials in isolated mode? **None in the VM.** Code moves as git bundles through the provider; fetch and push run on the host with its own credentials. See *Isolated mode*.
 - [ ] Network egress in the VM: open internet, an allowlist (Anthropic API, package registries, git host), or configurable per project?
 - [x] Claude authentication in the VM? **Phase 3: one host login (`claude setup-token` or an API key) in the Keychain, handed to each sandbox over its relay.** See *Claude login*.
 - [ ] Default approval policy for imported commands: `ask` or `auto`? *Phase 1: a command without `approval` gets `ask`; the import preview flags every `auto` command.*

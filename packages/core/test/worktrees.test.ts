@@ -95,7 +95,7 @@ describe('deleteWorktree', () => {
     expect(git.calls.slice(1)).toEqual([
       'remove /Users/dev/shop.worktrees/feature-login',
       'prune /Users/dev/shop',
-      'branch -d feature/login',
+      'branch -D feature/login',
       'push origin --delete feature/login',
     ]);
     expect([...provider.machines.values()].map((m) => m.ref.name)).toEqual(['hb-shop']);
@@ -112,6 +112,44 @@ describe('deleteWorktree', () => {
     const forced = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: true });
     expect(forced.ok).toBe(true);
     expect(git.calls).toContain('remove /Users/dev/shop.worktrees/feature-login --force');
+    expect(git.calls).toContain('branch -D feature/login');
+  });
+
+  it('deletes a fresh branch that is not merged anywhere but has no commits of its own', async () => {
+    const { uc, git, worktreeId } = await withWorktree();
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+    const p = await uc.previewWorktreeDeletion(worktreeId);
+    expect(p.ok && p.value.suggest.deleteBranch).toBe(true);
+    const r = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(r.ok).toBe(true);
+    expect(git.calls).toContain('branch -D feature/login');
+  });
+
+  it('keeps the branch when it gained commits of its own after the check', async () => {
+    const { uc, git, worktreeId } = await withWorktree();
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+    const origRemove = git.worktreeRemove.bind(git);
+    git.worktreeRemove = async (...a) => {
+      await origRemove(...a);
+      git.inspection = { ...git.inspection, unpushed: 1 };
+    };
+    const r = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(!r.ok && r.error.message).toMatch(/1 commit\(s\) exist only on feature\/login/);
+    expect(git.calls.some((c) => c.startsWith('branch -'))).toBe(false);
+  });
+
+  it('reports a git failure instead of an empty preview, and deletes only when forced', async () => {
+    const { uc, git, worktreeId } = await withWorktree();
+    git.failOnce.inspect = 'git status failed: fatal: bad index file';
+    const p = await uc.previewWorktreeDeletion(worktreeId);
+    expect(p.ok && p.value.inspectionError).toMatch(/bad index file/);
+    git.failOnce.inspect = 'git status failed: fatal: bad index file';
+    const refused = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(!refused.ok && refused.error.code).toBe('WorktreeDirty');
+    expect(!refused.ok && refused.error.message).toMatch(/bad index file/);
+    git.failOnce.inspect = 'git status failed: fatal: bad index file';
+    const forced = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: true });
+    expect(forced.ok).toBe(true);
     expect(git.calls).toContain('branch -D feature/login');
   });
 

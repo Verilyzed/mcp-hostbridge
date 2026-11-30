@@ -14,6 +14,11 @@ export interface DeletePreview {
   worktreeId: string;
   branch: string;
   inspection: WorktreeInspection;
+  /**
+   * Git could not check the worktree (the inspection above is then empty, not
+   * clean). Deleting needs `discardChanges`, as nothing can be promised.
+   */
+  inspectionError: string | null;
   /** Commands still running or waiting for approval in this worktree. */
   activeRuns: number;
   /** Suggested defaults for the delete dialog. */
@@ -109,19 +114,25 @@ export function worktreeUseCases(deps: CoreDeps) {
       const project = await deps.projects.get(wt.projectId);
       if (!project) return err(errors.projectNotFound(wt.projectId));
       const repo = await deps.git.repoInfo(project.hostPath);
-      let inspection: WorktreeInspection;
-      try {
-        inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
-      } catch {
-        // Folder already gone (half-deleted): nothing local to lose.
-        inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+      const registered = (await deps.git.worktreeList(project.hostPath)).some((w) => w.path === wt.hostPath);
+      let inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+      let inspectionError: string | null = null;
+      // Not registered any more (half-deleted): nothing local to lose.
+      if (registered) {
+        try {
+          inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
+        } catch (e) {
+          inspectionError = e instanceof Error ? e.message : String(e);
+        }
       }
       return ok({
         worktreeId,
         branch: wt.branch,
         inspection,
+        inspectionError,
         activeRuns: await activeRuns(worktreeId),
-        suggest: { deleteBranch: inspection.merged, deleteRemoteBranch: inspection.merged && inspection.upstream !== null },
+        // Nothing is lost when every commit is also on another branch or a remote.
+        suggest: { deleteBranch: !inspectionError && inspection.unpushed === 0, deleteRemoteBranch: inspection.merged && inspection.upstream !== null },
       });
     },
 
@@ -145,7 +156,16 @@ export function worktreeUseCases(deps: CoreDeps) {
 
       let inspection: WorktreeInspection | null = null;
       if (registered) {
-        inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
+        try {
+          inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
+        } catch (e) {
+          if (!opts.discardChanges) {
+            const message = e instanceof Error ? e.message : String(e);
+            return err(errors.worktreeDirty(worktreeId, `a state git could not check (${message})`));
+          }
+        }
+      }
+      if (inspection) {
         const losing: string[] = [];
         if (inspection.uncommitted.length) losing.push(`${inspection.uncommitted.length} uncommitted change(s)`);
         if (inspection.untracked.length) losing.push(`${inspection.untracked.length} untracked file(s)`);
@@ -166,7 +186,16 @@ export function worktreeUseCases(deps: CoreDeps) {
         await deps.git.worktreePrune(project.hostPath);
         if (opts.deleteBranch && (await deps.git.branchExists(project.hostPath, wt.branch))) {
           step = 'git.branch-delete';
-          await deps.git.deleteBranch(project.hostPath, wt.branch, { force: opts.discardChanges });
+          // git's own -d asks "merged into the main folder's HEAD", which a fresh
+          // branch often is not. What matters is losing commits: check that again
+          // now (the sandbox is gone, nothing can add any), then delete with -D.
+          if (!opts.discardChanges) {
+            const onlyHere = await deps.git.commitsOnlyOn(project.hostPath, wt.branch);
+            if (onlyHere > 0) {
+              throw new Error(`${onlyHere} commit(s) exist only on ${wt.branch}; confirm discarding them to delete the branch`);
+            }
+          }
+          await deps.git.deleteBranch(project.hostPath, wt.branch, { force: true });
         }
         if (opts.deleteRemoteBranch && inspection?.upstream) {
           step = 'git.remote-branch-delete';

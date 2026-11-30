@@ -33,6 +33,8 @@ export interface GitPort {
   worktreeRemove(repo: string, path: string, opts: { force: boolean }): Promise<void>;
   worktreePrune(repo: string): Promise<void>;
   inspect(worktreePath: string, branch: string, defaultBranch: string | null): Promise<WorktreeInspection>;
+  /** Commits reachable only from this branch (no other branch, no remote). */
+  commitsOnlyOn(repo: string, branch: string): Promise<number>;
   deleteBranch(repo: string, branch: string, opts: { force: boolean }): Promise<void>;
   deleteRemoteBranch(repo: string, remote: string, branch: string): Promise<void>;
 }

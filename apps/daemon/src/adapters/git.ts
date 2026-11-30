@@ -128,9 +128,7 @@ export class HostGit implements GitPort {
       if (code.startsWith('R') || code.startsWith('C')) i++; // rename source follows
     }
     const ref = `refs/heads/${branch}`;
-    // Commits that exist only on this branch: deleting the branch would lose them.
-    const count = await this.#raw(worktreePath, ['rev-list', '--count', ref, '--not', `--exclude=${branch}`, '--branches', '--remotes']);
-    const unpushed = count.exitCode === 0 ? Number.parseInt(count.stdout.trim(), 10) || 0 : 0;
+    const unpushed = await this.commitsOnlyOn(worktreePath, branch);
     let merged = false;
     if (defaultBranch && defaultBranch !== branch) {
       merged =
@@ -141,6 +139,12 @@ export class HostGit implements GitPort {
     const [remote, remoteRef] = up.stdout.trim().split('\0');
     const upstream = remote && remoteRef?.startsWith('refs/heads/') ? { remote, branch: remoteRef.slice(11) } : null;
     return { uncommitted, untracked, unpushed, merged, upstream };
+  }
+
+  /** Commits that exist only on this branch: deleting the branch would lose them. */
+  async commitsOnlyOn(repo: string, branch: string) {
+    const out = await this.#git(repo, ['rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes']);
+    return Number.parseInt(out.trim(), 10) || 0;
   }
 
   async deleteBranch(repo: string, branch: string, opts: { force: boolean }) {

@@ -120,30 +120,46 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
     );
   }
   const i = preview.data?.inspection;
-  const losesWork = !!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || (opts.deleteBranch && i.unpushed > 0));
+  const inspectionError = preview.data?.inspectionError ?? null;
+  const losesWork = !!inspectionError || (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || (opts.deleteBranch && i.unpushed > 0)));
   return (
     <div className="preview">
       <h3>Delete {w.branch}?</h3>
       {preview.isLoading && <p className="muted">Checking the worktree…</p>}
       {preview.data && i && (
         <>
+          {inspectionError ? (
+            <p className="error">
+              Git could not check this worktree, so it is unknown what deleting would lose: <code>{inspectionError}</code>
+            </p>
+          ) : (
           <ul className="checks">
             <li className={i.uncommitted.length ? 'bad' : 'ok'}>
               <span aria-hidden="true">{i.uncommitted.length ? '✗' : '✓'}</span>{' '}
               {i.uncommitted.length ? `${i.uncommitted.length} uncommitted change(s)` : 'No uncommitted changes'}
+              <FileList files={i.uncommitted} />
             </li>
             <li className={i.untracked.length ? 'bad' : 'ok'}>
               <span aria-hidden="true">{i.untracked.length ? '✗' : '✓'}</span>{' '}
               {i.untracked.length ? `${i.untracked.length} untracked file(s)` : 'No untracked files'}
+              <FileList files={i.untracked} />
             </li>
             <li className={i.unpushed ? 'bad' : 'ok'}>
               <span aria-hidden="true">{i.unpushed ? '✗' : '✓'}</span>{' '}
               {i.unpushed ? `${i.unpushed} commit(s) only on this branch` : 'Every commit is on another branch or a remote'}
             </li>
-            <li className={i.merged ? 'ok' : 'bad'}>
-              <span aria-hidden="true">{i.merged ? '✓' : '✗'}</span> {i.merged ? 'Merged into the default branch' : 'Not merged'}
-            </li>
+            {i.merged ? (
+              <li className="ok">
+                <span aria-hidden="true">✓</span> Merged into the default branch
+              </li>
+            ) : (
+              <li className="muted">
+                <span aria-hidden="true">·</span> Not merged into the default branch
+                {i.unpushed === 0 && ' (nothing is lost: its commits are on other branches or a remote)'}
+              </li>
+            )}
           </ul>
+          )}
           {preview.data.activeRuns > 0 && <p className="error">A host command from this worktree is still running or waiting.</p>}
           <label className="toggle" htmlFor={`del-branch-${w.id}`}>
             <input id={`del-branch-${w.id}`} type="checkbox" checked={opts.deleteBranch} onChange={(e) => setChoice({ ...opts, deleteBranch: e.target.checked })} />
@@ -162,7 +178,7 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
           {losesWork && (
             <label className="toggle error" htmlFor={`del-discard-${w.id}`}>
               <input id={`del-discard-${w.id}`} type="checkbox" checked={opts.discardChanges} onChange={(e) => setChoice({ ...opts, discardChanges: e.target.checked })} />
-              Discard the work listed above
+              {inspectionError ? 'Delete anyway (force), whatever is in it' : 'Discard the work listed above'}
             </label>
           )}
           <p className="muted small">The sandbox is deleted. The audit log keeps this worktree's command runs.</p>
@@ -744,5 +760,22 @@ function AuditLog({ projectId }: { projectId: string }) {
       )}
       <ErrorText error={runs.error} />
     </section>
+  );
+}
+
+/** The files behind a count, so a surprising "uncommitted" can be checked. */
+function FileList({ files }: { files: string[] }) {
+  if (!files.length) return null;
+  const shown = files.slice(0, 20);
+  return (
+    <details className="small">
+      <summary>Show files</summary>
+      <ul className="argv">
+        {shown.map((f) => (
+          <li key={f}>{f}</li>
+        ))}
+        {files.length > shown.length && <li className="muted">…and {files.length - shown.length} more</li>}
+      </ul>
+    </details>
   );
 }
