@@ -7,9 +7,10 @@
 //                user's home and multiplexes every connection over stdio as JSON lines:
 //                {"c":<conn>,"t":"open"|"msg"|"close","m":<one JSON-RPC message>}
 //   mcp          The stdio MCP server registered with Claude Code. Pipes stdio to the relay socket.
-//   claude [args]  `hostbridge-claude`: asks the host for the shared Claude login over the
-//                relay socket, then runs `claude` with it in the environment (never on disk).
-//                Without a login (or without the relay) it runs plain `claude`.
+//   claude [args]  `hostbridge-claude`, and `claude` itself (a wrapper that comes first in
+//                PATH): asks the host for the shared Claude login over the relay socket, then
+//                runs the real `claude` with it in the environment (never on disk). Without a
+//                login (or without the relay, after waiting briefly) it runs plain `claude`.
 //   git-remote   `git-remote-hostbridge`: the remote helper for `origin` (hostbridge://origin)
 //                in isolated sandboxes. There are no git credentials here, so it only
 //                explains how to fetch and push instead.
@@ -127,7 +128,34 @@ function mcp() {
 }
 
 const CREDENTIAL_METHOD = 'hostbridge/claudeCredential';
-const CREDENTIAL_TIMEOUT_MS = 5000;
+/** How long `claude` waits for the relay and its answer (tests shorten it). */
+const CREDENTIAL_TIMEOUT_MS = Number(process.env.HB_CREDENTIAL_WAIT_MS) || 5000;
+const RELAY_RETRY_MS = 250;
+/** Every wrapper HostBridge installs carries this line, so the real `claude` can be told apart. */
+const WRAPPER_MARK = '# hostbridge wrapper';
+
+/** The real Claude Code: the first `claude` on PATH that is not one of HostBridge's wrappers. */
+function realClaude() {
+  for (const dir of (process.env.PATH || '').split(':')) {
+    if (!dir) continue;
+    const candidate = path.join(dir, 'claude');
+    let fd;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      if (!fs.statSync(candidate).isFile()) continue;
+      fd = fs.openSync(candidate, 'r');
+      const head = Buffer.alloc(512);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      if (head.subarray(0, n).toString('latin1').includes(WRAPPER_MARK)) continue;
+      return candidate;
+    } catch {
+      continue;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  return null;
+}
 
 /** Skips Claude Code's first-start screens; pre-approves an API key's prompt. Best effort. */
 function markOnboarded(credential) {
@@ -169,7 +197,7 @@ function claude(args) {
     if (launched) return;
     launched = true;
     clearTimeout(timer);
-    socket.destroy();
+    socket?.destroy();
     if (note) process.stderr.write(`hostbridge: ${note}\n`);
     const env = { ...process.env };
     delete env.HB_SOCKET;
@@ -180,7 +208,13 @@ function claude(args) {
       else env.ANTHROPIC_API_KEY = credential.secret;
       markOnboarded(credential);
     }
-    const child = spawn('claude', args, { stdio: 'inherit', env });
+    const program = realClaude();
+    if (!program) {
+      process.stderr.write('hostbridge: claude is not installed in this sandbox\n');
+      process.exit(127);
+    }
+    // By full path: `claude` on PATH may be this wrapper.
+    const child = spawn(program, args, { stdio: 'inherit', env });
     // The terminal sends Ctrl-C to the whole process group; claude handles it.
     process.on('SIGINT', () => {});
     for (const sig of ['SIGTERM', 'SIGHUP']) process.on(sig, () => child.kill(sig));
@@ -196,15 +230,34 @@ function claude(args) {
     });
   };
 
+  let connected = false;
+  let socket;
   const timer = setTimeout(
-    () => launch(null, 'HostBridge did not answer in time; starting claude without the shared login.'),
+    () =>
+      launch(
+        null,
+        connected
+          ? 'HostBridge did not answer in time; starting claude without the shared login.'
+          : 'HostBridge relay is not running; starting claude without the shared login.',
+      ),
     CREDENTIAL_TIMEOUT_MS,
   );
-  const socket = net.connect(socketPath());
-  socket.on('error', () => launch(null, 'HostBridge relay is not running; starting claude without the shared login.'));
-  socket.on('connect', () => socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: CREDENTIAL_METHOD })}\n`));
-  socket.on('close', () => launch(null, null));
-  lines(socket, (line) => {
+  // Right after the sandbox starts, the relay may not be up yet: keep trying until the timeout.
+  const attempt = () => {
+    socket = net.connect(socketPath());
+    socket.on('error', () => {
+      if (!launched && !connected) setTimeout(attempt, RELAY_RETRY_MS);
+    });
+    socket.on('connect', () => {
+      connected = true;
+      socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: CREDENTIAL_METHOD })}\n`);
+    });
+    socket.on('close', () => {
+      if (connected) launch(null, null);
+    });
+    lines(socket, onLine);
+  };
+  const onLine = (line) => {
     let msg;
     try {
       msg = JSON.parse(line);
@@ -217,7 +270,8 @@ function claude(args) {
     else if (credential && (credential.kind === 'oauth' || credential.kind === 'apiKey') && typeof credential.secret === 'string') {
       launch(credential, null);
     } else launch(null, null);
-  });
+  };
+  attempt();
 }
 
 function call(tool, argsJson) {

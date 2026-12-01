@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { GUEST_NODE, GUEST_SCRIPT } from '@hostbridge/core';
+import { createServer } from 'node:net';
+import { GUEST_NODE, GUEST_SCRIPT, GUEST_WRAPPER_MARK } from '@hostbridge/core';
 import { ManualTimers } from '@hostbridge/core/testing';
 import { builtinPalettes } from '@hostbridge/palettes';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -248,10 +249,11 @@ describe('hostbridge-claude: shared Claude login over the relay', () => {
     chmodSync(join(bin, 'claude'), 0o755);
   });
 
-  const launch = async (sock = socket) => {
+  const launch = async (sock = socket, opts: { argv?: string[]; path?: string } = {}) => {
     try {
-      const r = await promisify(execFile)(process.execPath, [guest, 'claude', '--resume', 'x'], {
-        env: { ...baseEnv(), HOME: home, PATH: `${bin}:${process.env.PATH}`, HB_SOCKET: sock },
+      const [program, ...args] = opts.argv ?? [process.execPath, guest, 'claude', '--resume', 'x'];
+      const r = await promisify(execFile)(program as string, args, {
+        env: { ...baseEnv(), HOME: home, PATH: opts.path ?? `${bin}:${process.env.PATH}`, HB_SOCKET: sock, HB_CREDENTIAL_WAIT_MS: '1500' },
       });
       return { code: 0, stdout: r.stdout, stderr: r.stderr };
     } catch (e) {
@@ -288,10 +290,51 @@ describe('hostbridge-claude: shared Claude login over the relay', () => {
     });
   });
 
-  it('falls back to plain claude when the relay is not running', async () => {
+  it('falls back to plain claude when the relay is not running (after waiting for it)', async () => {
+    const started = Date.now();
     const r = await launch(join(env.dir, 'missing.sock'));
     expect(r.stdout).toBe('oauth=\napikey=\nargs=--resume x\n');
     expect(r.stderr).toMatch(/relay is not running/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1400);
+  });
+
+  it('waits for a relay that comes up late (right after the sandbox started)', async () => {
+    const late = join(env.dir, 'late.sock');
+    const server = createServer((conn) => {
+      conn.on('data', () => conn.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { credential: { kind: 'oauth', secret: OAUTH } } })}\n`));
+    });
+    setTimeout(() => server.listen(late), 400);
+    try {
+      const r = await launch(late);
+      expect(r.stdout).toBe(`oauth=${OAUTH}\napikey=\nargs=--resume x\n`);
+      expect(r.stderr).toBe('');
+    } finally {
+      server.close();
+    }
+  });
+
+  describe('plain `claude` through the launcher installed ahead of the real one', () => {
+    let shimDir: string;
+    beforeAll(() => {
+      shimDir = join(env.dir, 'shim-bin');
+      mkdirSync(shimDir);
+      // What the bootstrap installs as /usr/local/bin/claude.
+      writeFileSync(join(shimDir, 'claude'), `#!/bin/sh\n${GUEST_WRAPPER_MARK}\nexec "${process.execPath}" "${guest}" claude "$@"\n`);
+      chmodSync(join(shimDir, 'claude'), 0o755);
+    });
+
+    it('starts the real claude by full path with the shared login, never itself', async () => {
+      await env.uc.setClaudeLogin({ secret: OAUTH });
+      const r = await launch(socket, { argv: ['claude', '--resume', 'x'], path: `${shimDir}:${bin}:${process.env.PATH}` });
+      expect(r.code).toBe(7);
+      expect(r.stdout).toBe(`oauth=${OAUTH}\napikey=\nargs=--resume x\n`);
+    });
+
+    it('says so when only the launcher is there', async () => {
+      const r = await launch(socket, { argv: [join(shimDir, 'claude')], path: shimDir });
+      expect(r.code).toBe(127);
+      expect(r.stderr).toMatch(/claude is not installed/);
+    });
   });
 
   it('keeps MCP sessions working next to credential requests', async () => {
