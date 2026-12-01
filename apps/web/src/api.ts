@@ -1,6 +1,7 @@
 import type {
   ApprovalRequest,
-  BranchSuggestion,
+  BaseBranch,
+  BranchOverview,
   ClaudeLoginKind,
   CommandRequest,
   ClaudeLoginStatus,
@@ -96,13 +97,14 @@ export const api = {
   retry: (worktreeId: string) => call<Worktree>('POST', `/api/worktrees/${worktreeId}/retry`),
   verify: (worktreeId: string) => call<IsolationReport>('POST', `/api/worktrees/${worktreeId}/verify`),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/host/pick-folder'),
-  createWorktree: (projectId: string, branch: string) => call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch }),
+  createWorktree: (projectId: string, branch: string, base?: BaseBranch | null) =>
+    call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, base ? { branch, base } : { branch }),
   deletePreview: (worktreeId: string) => call<DeletePreview>('GET', `/api/worktrees/${worktreeId}/delete-preview`),
   deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
     call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),
   startSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/start`),
   stopSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/stop`),
-  branches: (projectId: string) => call<BranchSuggestion[]>('GET', `/api/projects/${projectId}/branches`),
+  branches: (projectId: string) => call<BranchOverview>('GET', `/api/projects/${projectId}/branches`),
   reconcile: () => call<{ kind: string; detail: string }[]>('GET', '/api/reconcile'),
   updates: (projectId: string) => call<PaletteUpdate[]>('GET', `/api/projects/${projectId}/updates`),
   sources: () => call<MarketplaceSource[]>('GET', '/api/marketplace/sources'),

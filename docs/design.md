@@ -198,7 +198,7 @@ Each ticket gets its own git worktree and its own VM, created from a branch name
 **Create (from a branch name)**
 
 1. The user enters a branch name (new or existing) on the project page, or in the VS Code extension.
-2. HostBridge runs `git worktree add` on the host at `<project>/../<project>.worktrees/<branch>` (a `/` in the branch becomes `-`; a per-project location is not configurable yet). A new branch starts from the default branch.
+2. HostBridge runs `git worktree add` on the host at `<project>/../<project>.worktrees/<branch>` (a `/` in the branch becomes `-`; a per-project location is not configurable yet). A new branch starts from the default branch, or from a base the user picks (a local or remote branch).
    The worktree's `.git` file points into the main repository's `.git` folder, so that folder is mounted into the worktree's sandbox at the same path. The isolation probe allows exactly these two mounts. The agent in a branch sandbox can therefore write the shared git metadata, which is why every host git call is hardened (see *Security model*).
 3. It creates a VM for that worktree with the project's settings, mounts the worktree folder at `/workspace`, runs the bootstrap script and installs the project's palettes.
 4. The worktree shows up in the web UI with *Open in VS Code* and *Open Claude* buttons.
@@ -484,6 +484,7 @@ Phase 5 changes only the web UI, the VS Code extension and read-only daemon endp
 **Creating worktrees**
 
 - Branch name suggestions while typing: local and remote branches that have no worktree yet (new endpoint `GET /api/projects/:id/branches`, read-only).
+- **Based on:** a dropdown next to the branch name picks what a *new* branch starts from: the default branch (preset), any local branch, or any remote branch. The choice is stored on the worktree (`baseBranch`), so *Retry* uses it too. git runs `worktree add --no-track -b <new> <path> refs/…/<base>`: the new branch has no upstream, so it never pushes to or is compared with its base. For a name that already exists the dropdown is disabled, because that branch is checked out as it is; the API refuses a base there.
 - A branch that exists only on a remote is checked out tracking it (`git worktree add --track -b <branch> … refs/remotes/<remote>/<branch>`, origin first) instead of becoming a new branch from the default branch.
 - Clear feedback when the branch already has a worktree: a link to it instead of an error.
 - After create, the new worktree is unfolded and scrolled into view; *Open in VS Code* is enabled as soon as it is ready.

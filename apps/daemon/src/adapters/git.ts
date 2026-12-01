@@ -110,12 +110,21 @@ export class HostGit implements GitPort {
     return list;
   }
 
-  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean; track?: { remote: string; branch: string } }) {
+  async worktreeAdd(
+    repo: string,
+    path: string,
+    branch: string,
+    opts: { create: boolean; track?: { remote: string; branch: string }; base?: string },
+  ) {
     await mkdir(dirname(path), { recursive: true });
     if (opts.create && opts.track) {
       // Full ref name: never ambiguous with a tag or a local branch.
       const start = `refs/remotes/${opts.track.remote}/${opts.track.branch}`;
       await this.#git(repo, ['worktree', 'add', '--track', '-b', branch, path, start]);
+    } else if (opts.create && opts.base) {
+      if (!/^refs\/(heads|remotes)\/[^-]/.test(opts.base)) throw new Error(`not a branch ref: ${opts.base}`);
+      // --no-track: a branch started from origin/main must not push to or compare with main.
+      await this.#git(repo, ['worktree', 'add', '--no-track', '-b', branch, path, opts.base]);
     } else if (opts.create) {
       const info = await this.repoInfo(repo);
       await this.#git(repo, ['worktree', 'add', '-b', branch, path, info?.defaultBranch ?? 'HEAD']);

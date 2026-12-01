@@ -280,8 +280,19 @@ export class FakeGit implements GitPort {
   async listBranches(repo: string) {
     return { local: [...this.#repo(repo).branches], remote: this.remoteBranches.map((b) => ({ ...b })) };
   }
-  async worktreeAdd(repo: string, path: string, branch: string, opts: { create: boolean; track?: { remote: string; branch: string } }) {
-    const how = opts.track ? ` (tracks ${opts.track.remote}/${opts.track.branch})` : opts.create ? ' (new)' : '';
+  async worktreeAdd(
+    repo: string,
+    path: string,
+    branch: string,
+    opts: { create: boolean; track?: { remote: string; branch: string }; base?: string },
+  ) {
+    const how = opts.track
+      ? ` (tracks ${opts.track.remote}/${opts.track.branch})`
+      : opts.base
+        ? ` (new from ${opts.base})`
+        : opts.create
+          ? ' (new)'
+          : '';
     this.calls.push(`add ${path} ${branch}${how}`);
     this.#fail('add');
     const r = this.#repo(repo);

@@ -23,6 +23,7 @@ const wt = (id: string, branch: string | null, patch: Partial<WorktreeView> = {}
   isDefault: branch === null,
   hostPath: branch === null ? '/Users/dev/shop' : `/Users/dev/shop.worktrees/${branch.replace(/\//g, '-')}`,
   gitCommonDir: null,
+  baseBranch: null,
   state: 'ready',
   completedSteps: [],
   lastError: null,

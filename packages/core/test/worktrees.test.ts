@@ -58,6 +58,47 @@ describe('createWorktree', () => {
     expect(h.git.calls[0]).toBe('add /Users/dev/shop.worktrees/MEA-12-login MEA-12-login (tracks origin/MEA-12-login)');
   });
 
+  it('starts a new branch from a chosen local or remote base', async () => {
+    const h = await project();
+    h.git.remoteBranches = [{ remote: 'origin', branch: 'release/2' }];
+    const fromLocal = await h.uc.createWorktree(h.projectId, 'MEA-1', { remote: null, branch: 'existing' });
+    const fromRemote = await h.uc.createWorktree(h.projectId, 'MEA-2', { remote: 'origin', branch: 'release/2' });
+    await h.tasks.idle();
+    expect(fromLocal.ok && fromLocal.value.baseBranch).toEqual({ remote: null, branch: 'existing' });
+    expect(fromRemote.ok).toBe(true);
+    expect(h.git.calls).toEqual([
+      'add /Users/dev/shop.worktrees/MEA-1 MEA-1 (new from refs/heads/existing)',
+      'add /Users/dev/shop.worktrees/MEA-2 MEA-2 (new from refs/remotes/origin/release/2)',
+    ]);
+  });
+
+  it('refuses a base for an existing branch, an unknown base, or a malformed one', async () => {
+    const h = await project();
+    h.git.remoteBranches = [{ remote: 'origin', branch: 'remote-only' }];
+    const existing = await h.uc.createWorktree(h.projectId, 'existing', { remote: null, branch: 'main' });
+    expect(!existing.ok && existing.error.message).toMatch(/already exists/);
+    const remoteOnly = await h.uc.createWorktree(h.projectId, 'remote-only', { remote: null, branch: 'main' });
+    expect(!remoteOnly.ok && remoteOnly.error.message).toMatch(/already exists/);
+    const unknown = await h.uc.createWorktree(h.projectId, 'new', { remote: 'origin', branch: 'nope' });
+    expect(!unknown.ok && unknown.error.message).toMatch(/no branch origin\/nope/);
+    const malformed = await h.uc.createWorktree(h.projectId, 'new', { branch: 'main', ref: 'x' });
+    expect(!malformed.ok && malformed.error.code).toBe('InvalidArguments');
+    expect(h.git.calls).toEqual([]);
+  });
+
+  it('retry after a failed git step uses the same base', async () => {
+    const h = await project();
+    h.git.failOnce.add = 'fatal: boom';
+    const created = await h.uc.createWorktree(h.projectId, 'MEA-3', { remote: null, branch: 'existing' });
+    await h.tasks.idle();
+    await h.uc.retryWorktree(created.ok ? created.value.id : '');
+    await h.tasks.idle();
+    expect(h.git.calls).toEqual([
+      'add /Users/dev/shop.worktrees/MEA-3 MEA-3 (new from refs/heads/existing)',
+      'add /Users/dev/shop.worktrees/MEA-3 MEA-3 (new from refs/heads/existing)',
+    ]);
+  });
+
   it.each([['../evil'], ['-rf'], ['a b'], ['x.lock'], ['']])('rejects branch name %j', async (branch) => {
     const { uc, projectId } = await project();
     const r = await uc.createWorktree(projectId, branch);
@@ -102,11 +143,16 @@ describe('branchSuggestions', () => {
       { remote: 'origin', branch: 'bad..name' },
     ];
     const r = await h.uc.branchSuggestions(h.projectId);
-    expect(r.ok && r.value).toEqual([
-      { name: 'existing', local: true, remote: 'origin' },
-      { name: 'MEA-7', local: false, remote: 'origin' },
-      { name: 'release/2', local: false, remote: 'upstream' },
-    ]);
+    expect(r.ok && r.value).toEqual({
+      defaultBranch: 'main',
+      branches: [
+        { name: 'existing', local: true, remotes: ['origin'], checkedOut: false },
+        { name: 'feature/login', local: true, remotes: [], checkedOut: true },
+        { name: 'main', local: true, remotes: ['origin'], checkedOut: true },
+        { name: 'MEA-7', local: false, remotes: ['origin'], checkedOut: false },
+        { name: 'release/2', local: false, remotes: ['upstream'], checkedOut: false },
+      ],
+    });
   });
 
   it('fails for an unknown project', async () => {

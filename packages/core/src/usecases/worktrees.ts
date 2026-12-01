@@ -3,7 +3,7 @@ import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { claudeLaunchArgv } from '../sandbox/bootstrap';
 import type { WorktreeView } from '../domain/views';
-import { branchNameProblem, branchSlug, type Worktree } from '../domain/worktree';
+import { BaseBranch, branchNameProblem, branchSlug, type Worktree } from '../domain/worktree';
 import type { WorktreeInspection } from '../ports/git';
 import type { CoreDeps } from './deps';
 import { runIsolationCheck } from './isolation';
@@ -25,12 +25,19 @@ export interface DeletePreview {
   suggest: { deleteBranch: boolean; deleteRemoteBranch: boolean };
 }
 
-/** A branch a new worktree could be created for (no git worktree has it checked out). */
+/** One branch name, as known locally and on remotes. */
 export interface BranchSuggestion {
   name: string;
   local: boolean;
-  /** The remote that has a branch of this name (origin first), if any. */
-  remote: string | null;
+  /** Remotes with a branch of this name, origin first. */
+  remotes: string[];
+  /** Some git worktree (the main folder included) has it checked out: it can be a base, not a new worktree. */
+  checkedOut: boolean;
+}
+
+export interface BranchOverview {
+  defaultBranch: string | null;
+  branches: BranchSuggestion[];
 }
 
 const MAX_SUGGESTIONS = 1000;
@@ -70,7 +77,7 @@ export function worktreeUseCases(deps: CoreDeps) {
 
   return {
     /** One click: git worktree + its own isolated sandbox from a branch name (new or existing). */
-    async createWorktree(projectId: string, rawBranch: unknown): Promise<Result<Worktree, DomainError>> {
+    async createWorktree(projectId: string, rawBranch: unknown, rawBase?: unknown): Promise<Result<Worktree, DomainError>> {
       const branch = typeof rawBranch === 'string' ? rawBranch.trim() : '';
       const problem = branchNameProblem(branch);
       if (problem) return err(errors.invalidArguments([{ path: 'branch', message: problem }]));
@@ -87,6 +94,25 @@ export function worktreeUseCases(deps: CoreDeps) {
       }
       if (!deps.provider.capabilities().exclusiveMounts) return err(errors.providerNotIsolating(deps.provider.id));
 
+      // Optional: what a new branch starts from (else the default branch).
+      let baseBranch: BaseBranch | null = null;
+      if (rawBase !== undefined && rawBase !== null) {
+        const parsed = BaseBranch.safeParse(rawBase);
+        if (!parsed.success) return err(errors.invalidArguments([{ path: 'base', message: 'must be { remote: string | null, branch: string }' }]));
+        const known = await deps.git.listBranches(project.hostPath);
+        if (known.local.includes(branch) || known.remote.some((r) => r.branch === branch)) {
+          return err(
+            errors.invalidArguments([{ path: 'base', message: `${branch} already exists and is checked out as it is; a base only applies to a new branch` }]),
+          );
+        }
+        const b = parsed.data;
+        const exists = b.remote ? known.remote.some((r) => r.remote === b.remote && r.branch === b.branch) : known.local.includes(b.branch);
+        if (!exists) {
+          return err(errors.invalidArguments([{ path: 'base', message: `no branch ${b.remote ? `${b.remote}/` : ''}${b.branch} in this repository` }]));
+        }
+        baseBranch = b;
+      }
+
       const worktree: Worktree = {
         id: deps.ids.next('wt'),
         projectId,
@@ -94,6 +120,7 @@ export function worktreeUseCases(deps: CoreDeps) {
         isDefault: false,
         hostPath: worktreeFolder(project.hostPath, branch),
         gitCommonDir: repo.commonDir,
+        baseBranch,
         state: 'creating',
         completedSteps: [],
         lastError: null,
@@ -116,23 +143,35 @@ export function worktreeUseCases(deps: CoreDeps) {
       return ok(worktree);
     },
 
-    /** Branches for the *new worktree* field: local first, then remote-only, by name. */
-    async branchSuggestions(projectId: string): Promise<Result<BranchSuggestion[], DomainError>> {
+    /**
+     * Branches for the *new worktree* form: names to check out (not `checkedOut`)
+     * and bases for a new branch (any). Local first, then remote-only, by name.
+     */
+    async branchSuggestions(projectId: string): Promise<Result<BranchOverview, DomainError>> {
       const project = await deps.projects.get(projectId);
       if (!project) return err(errors.projectNotFound(projectId));
-      const [branches, worktrees] = await Promise.all([deps.git.listBranches(project.hostPath), deps.git.worktreeList(project.hostPath)]);
+      const [branches, worktrees, repo] = await Promise.all([
+        deps.git.listBranches(project.hostPath),
+        deps.git.worktreeList(project.hostPath),
+        deps.git.repoInfo(project.hostPath),
+      ]);
       const checkedOut = new Set(worktrees.map((w) => w.branch).filter((b): b is string => b !== null));
       const byName = new Map<string, BranchSuggestion>();
-      for (const name of branches.local) byName.set(name, { name, local: true, remote: null });
-      for (const r of branches.remote) {
-        const known = byName.get(r.branch);
-        if (!known) byName.set(r.branch, { name: r.branch, local: false, remote: r.remote });
-        else if (!known.remote || r.remote === 'origin') known.remote = r.remote;
-      }
+      const entry = (name: string) => {
+        let e = byName.get(name);
+        if (!e) {
+          e = { name, local: false, remotes: [], checkedOut: checkedOut.has(name) };
+          byName.set(name, e);
+        }
+        return e;
+      };
+      for (const name of branches.local) entry(name).local = true;
+      for (const r of branches.remote) entry(r.branch).remotes.push(r.remote);
+      for (const e of byName.values()) e.remotes.sort((a, b) => Number(b === 'origin') - Number(a === 'origin') || a.localeCompare(b));
       const list = [...byName.values()]
-        .filter((b) => !checkedOut.has(b.name) && !branchNameProblem(b.name))
+        .filter((b) => !branchNameProblem(b.name))
         .sort((a, b) => Number(b.local) - Number(a.local) || a.name.localeCompare(b.name));
-      return ok(list.slice(0, MAX_SUGGESTIONS));
+      return ok({ defaultBranch: repo?.defaultBranch ?? null, branches: list.slice(0, MAX_SUGGESTIONS) });
     },
 
     /** What deleting would lose; shown before the user confirms. */

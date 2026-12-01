@@ -90,6 +90,14 @@ describe('HostGit', () => {
     const path = join(dir, 'shop.worktrees', 'MEA-12-login');
     await g.worktreeAdd(repo, path, 'MEA-12-login', { create: true, track: { remote: 'origin', branch: 'MEA-12-login' } });
     expect(git(repo, '-c', 'core.fsmonitor=false', 'rev-parse', '--abbrev-ref', 'MEA-12-login@{upstream}').trim()).toBe('origin/MEA-12-login');
+
+    // A new branch from a remote base: same commit, but no upstream (it must not push to or compare with the base).
+    const fromBase = join(dir, 'shop.worktrees', 'MEA-13');
+    await g.worktreeAdd(repo, fromBase, 'MEA-13', { create: true, base: 'refs/remotes/origin/MEA-12-login' });
+    const rev = (ref: string) => git(repo, '-c', 'core.fsmonitor=false', 'rev-parse', ref).trim();
+    expect(rev('MEA-13')).toBe(rev('refs/remotes/origin/MEA-12-login'));
+    expect(() => git(repo, '-c', 'core.fsmonitor=false', 'rev-parse', '--abbrev-ref', 'MEA-13@{upstream}')).toThrow();
+    await expect(g.worktreeAdd(repo, join(dir, 'x'), 'x', { create: true, base: '--orphan' })).rejects.toThrow(/not a branch ref/);
     expect(pwned()).toEqual([]);
   });
 

@@ -1,7 +1,7 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
 import { type Sandbox, type SandboxRef, type SandboxSpec, WORKSPACE_GUEST_PATH } from '../domain/sandbox';
-import type { ProvisionStep, Worktree } from '../domain/worktree';
+import { baseRef, type ProvisionStep, type Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
 import { runIsolationCheck } from './isolation';
@@ -34,12 +34,17 @@ export function provisionWorktree(deps: CoreDeps) {
           const create = !(await deps.git.branchExists(project.hostPath, worktree.branch));
           // A branch that exists only on a remote is checked out tracking it (origin first).
           let track: { remote: string; branch: string } | undefined;
-          if (create) {
+          if (create && !worktree.baseBranch) {
             const name = worktree.branch;
             const remote = (await deps.git.listBranches(project.hostPath)).remote.filter((r) => r.branch === name);
             track = remote.find((r) => r.remote === 'origin') ?? remote[0];
           }
-          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, { create, ...(track ? { track } : {}) });
+          const base = create && worktree.baseBranch ? baseRef(worktree.baseBranch) : undefined;
+          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, {
+            create,
+            ...(track ? { track } : {}),
+            ...(base ? { base } : {}),
+          });
         }
         await done(step);
       }

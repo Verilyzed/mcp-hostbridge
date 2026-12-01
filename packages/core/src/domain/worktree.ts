@@ -7,6 +7,13 @@ export type WorktreeState = z.infer<typeof WorktreeState>;
 export const ProvisionStep = z.enum(['git.worktree', 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap']);
 export type ProvisionStep = z.infer<typeof ProvisionStep>;
 
+/** A branch to start a new branch from: local (`remote` null) or remote-tracking. */
+export const BaseBranch = z.object({ remote: z.string().min(1).nullable(), branch: z.string().min(1) }).strict();
+export type BaseBranch = z.infer<typeof BaseBranch>;
+
+/** The full ref name of a base branch; never ambiguous with tags or other branches. */
+export const baseRef = (b: BaseBranch) => (b.remote ? `refs/remotes/${b.remote}/${b.branch}` : `refs/heads/${b.branch}`);
+
 export const Worktree = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -19,6 +26,8 @@ export const Worktree = z.object({
    * worktree needs it, so it is mounted at this same path in the sandbox.
    */
   gitCommonDir: z.string().nullable(),
+  /** New branches only: what the branch starts from. Null: the default branch. */
+  baseBranch: BaseBranch.nullable(),
   state: WorktreeState,
   completedSteps: z.array(ProvisionStep),
   lastError: z.string().nullable(),

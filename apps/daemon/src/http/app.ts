@@ -187,7 +187,8 @@ export async function buildApp(opts: AppOptions) {
   // --- Worktrees -------------------------------------------------------------
   type W = { Params: { id: string } };
   app.post<W>('/api/projects/:id/worktrees', async (req, reply) => {
-    const r = await uc.createWorktree(req.params.id, (req.body as { branch?: unknown } | undefined)?.branch);
+    const body = req.body as { branch?: unknown; base?: unknown } | undefined;
+    const r = await uc.createWorktree(req.params.id, body?.branch, body?.base);
     return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
   });
   app.get<W>('/api/projects/:id/branches', async (req, reply) => {

@@ -1,4 +1,4 @@
-import { branchNameProblem, type ProjectView, type WorktreeView } from '@hostbridge/core';
+import { type BaseBranch, branchNameProblem, type ProjectView, type WorktreeView } from '@hostbridge/core';
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
@@ -44,7 +44,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   const search = useRef<HTMLInputElement>(null);
 
   const create = useMutation({
-    mutationFn: (branch: string) => api.createWorktree(p.id, branch),
+    mutationFn: ({ branch, base }: NewWorktreeInput) => api.createWorktree(p.id, branch, base),
     onSuccess: (wt) => {
       setFocus(wt.id);
       setFilter((f) => ({ ...f, query: '' }));
@@ -180,7 +180,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
         <div className="empty row wrap-row">
           <span>No worktree matches.</span>
           {canCreateFromQuery && (
-            <button type="button" className="primary" disabled={create.isPending} onClick={() => create.mutate(query)}>
+            <button type="button" className="primary" disabled={create.isPending} onClick={() => create.mutate({ branch: query })}>
               Create worktree for “{query}”
             </button>
           )}
@@ -215,22 +215,37 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   );
 }
 
+interface NewWorktreeInput {
+  branch: string;
+  base?: BaseBranch | null;
+}
+
+const baseLabel = (b: BaseBranch) => (b.remote ? `${b.remote}/${b.branch}` : b.branch);
+
 function NewWorktree({
   project: p,
   create,
   onShow,
 }: {
   project: ProjectView;
-  create: UseMutationResult<unknown, Error, string>;
+  create: UseMutationResult<unknown, Error, NewWorktreeInput>;
   onShow: (worktreeId: string) => void;
 }) {
   const [branch, setBranch] = useState('');
+  // JSON of a BaseBranch; '' means the default branch.
+  const [base, setBase] = useState('');
   const [wanted, setWanted] = useState(false);
-  const branches = useQuery({ queryKey: ['branches', p.id], queryFn: () => api.branches(p.id), enabled: wanted, staleTime: 30_000 });
+  const overview = useQuery({ queryKey: ['branches', p.id], queryFn: () => api.branches(p.id), enabled: wanted, staleTime: 30_000 });
+  const branches = overview.data?.branches ?? [];
   const name = branch.trim();
   const existing = name ? p.worktrees.find((w) => w.branch === name) : undefined;
-  const suggestion = branches.data?.find((b) => b.name === name);
+  const known = name ? branches.find((b) => b.name === name) : undefined;
+  // An existing branch is checked out as it is; only a new name gets a base.
+  const isNew = !!name && !existing && !known;
+  const chosen = base ? (JSON.parse(base) as BaseBranch) : null;
   const listId = `branches-${p.id}`;
+  const locals = branches.filter((b) => b.local);
+  const remotes = branches.flatMap((b) => b.remotes.map((remote) => ({ remote, branch: b.name })));
   return (
     <div className="new-worktree">
       <form
@@ -238,7 +253,15 @@ function NewWorktree({
         onSubmit={(e) => {
           e.preventDefault();
           if (!name || existing) return;
-          create.mutate(name, { onSuccess: () => setBranch('') });
+          create.mutate(
+            { branch: name, base: isNew ? chosen : null },
+            {
+              onSuccess: () => {
+                setBranch('');
+                setBase('');
+              },
+            },
+          );
         }}
       >
         <input
@@ -253,12 +276,43 @@ function NewWorktree({
           autoComplete="off"
         />
         <datalist id={listId}>
-          {branches.data?.map((b) => (
-            <option key={b.name} value={b.name}>
-              {b.local ? (b.remote ? `local, also on ${b.remote}` : 'local branch') : `on ${b.remote}`}
-            </option>
-          ))}
+          {branches
+            .filter((b) => !b.checkedOut)
+            .map((b) => (
+              <option key={b.name} value={b.name}>
+                {b.local ? (b.remotes[0] ? `local, also on ${b.remotes[0]}` : 'local branch') : `on ${b.remotes[0]}`}
+              </option>
+            ))}
         </datalist>
+        <select
+          id={`new-branch-base-${p.id}`}
+          aria-label="Start the new branch from"
+          title={known ? `${name} already exists; it is checked out as it is` : 'What the new branch starts from'}
+          value={isNew || !name ? base : ''}
+          disabled={!!name && !isNew}
+          onFocus={() => setWanted(true)}
+          onChange={(e) => setBase(e.target.value)}
+        >
+          <option value="">Based on {overview.data?.defaultBranch ?? 'the default branch'}</option>
+          {locals.length > 0 && (
+            <optgroup label="Local branches">
+              {locals.map((b) => (
+                <option key={`l:${b.name}`} value={JSON.stringify({ remote: null, branch: b.name })}>
+                  Based on {b.name}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {remotes.length > 0 && (
+            <optgroup label="Remote branches">
+              {remotes.map((r) => (
+                <option key={`r:${r.remote}/${r.branch}`} value={JSON.stringify(r)}>
+                  Based on {r.remote}/{r.branch}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
         {existing ? (
           <button
             type="button"
@@ -277,11 +331,16 @@ function NewWorktree({
         )}
       </form>
       {existing && <p className="muted small">{name} already has a worktree.</p>}
-      {!existing && suggestion && !suggestion.local && suggestion.remote && (
+      {!existing && known && (
         <p className="muted small">
-          Checks out {suggestion.remote}/{name} and tracks it.
+          {known.checkedOut
+            ? `${name} is checked out in another folder (often the main folder); git allows it only once.`
+            : known.local
+              ? `Checks out the existing local branch ${name}.`
+              : `Checks out ${known.remotes[0]}/${name} and tracks it.`}
         </p>
       )}
+      {isNew && chosen && <p className="muted small">New branch {name}, starting from {baseLabel(chosen)}.</p>}
     </div>
   );
 }

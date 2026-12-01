@@ -29,7 +29,7 @@ export type { AgentContext, CommandInfo, RunResult } from './usecases/commands';
 export type { CoreDeps, CoreSettings } from './usecases/deps';
 export type { PaletteUpdate } from './usecases/marketplace';
 export { MAX_REQUESTS_PER_HOUR, REQUESTED_COMMAND, type RequestOutcome } from './usecases/command-requests';
-export { type BranchSuggestion, type DeleteOptions, type DeletePreview, type WorktreeLookup, worktreeFolder } from './usecases/worktrees';
+export { type BranchOverview, type BranchSuggestion, type DeleteOptions, type DeletePreview, type WorktreeLookup, worktreeFolder } from './usecases/worktrees';
 export { paramsJsonSchema } from './usecases/effective-commands';
 export type { PalettePreview } from './usecases/palettes';
 export type { ConfigDrift, ConfigReview } from './usecases/project-config';

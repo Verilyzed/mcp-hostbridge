@@ -38,13 +38,13 @@ export interface GitPort {
   /**
    * Adds a worktree at `path`. With `create` the branch is new: it tracks
    * `track` (a remote branch of the same name) when given, else it starts
-   * from the default branch.
+   * from `base` (a full ref, without tracking it), else from the default branch.
    */
   worktreeAdd(
     repo: string,
     path: string,
     branch: string,
-    opts: { create: boolean; track?: { remote: string; branch: string } },
+    opts: { create: boolean; track?: { remote: string; branch: string }; base?: string },
   ): Promise<void>;
   worktreeRemove(repo: string, path: string, opts: { force: boolean }): Promise<void>;
   worktreePrune(repo: string): Promise<void>;

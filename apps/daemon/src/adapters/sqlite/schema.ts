@@ -27,6 +27,7 @@ export const worktrees = sqliteTable('worktrees', {
   isDefault: integer('is_default', { mode: 'boolean' }).notNull(),
   hostPath: text('host_path').notNull(),
   gitCommonDir: text('git_common_dir'),
+  baseBranch: text('base_branch', { mode: 'json' }).$type<{ remote: string | null; branch: string } | null>(),
   state: text('state', { enum: ['creating', 'ready', 'failed', 'deleting'] }).notNull(),
   completedSteps: text('completed_steps', { mode: 'json' })
     .$type<string[]>()

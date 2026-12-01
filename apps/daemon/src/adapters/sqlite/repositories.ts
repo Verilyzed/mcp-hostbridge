@@ -15,6 +15,7 @@ import {
   StackInfo,
   type StoredPalette,
   type ProjectRepository,
+  BaseBranch,
   ProvisionStep,
   type Sandbox,
   type SandboxRepository,
@@ -58,6 +59,7 @@ export class SqliteProjects implements ProjectRepository {
 type WorktreeRow = typeof worktrees.$inferSelect;
 const toWorktree = (row: WorktreeRow): Worktree => ({
   ...row,
+  baseBranch: BaseBranch.nullable().catch(null).parse(row.baseBranch ?? null),
   completedSteps: ProvisionStep.array().catch([]).parse(row.completedSteps),
 });
 
