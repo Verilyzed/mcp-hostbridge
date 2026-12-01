@@ -12,6 +12,12 @@ export interface Timers {
   after(ms: number, fn: () => void): () => void;
 }
 
+/** Private scratch files on the host (git bundles in transit). */
+export interface TempFiles {
+  /** A new, empty, private file path; `dispose` deletes it. */
+  create(label: string): Promise<{ path: string; dispose(): Promise<void> }>;
+}
+
 /** Runs long operations after the request that started them has returned. */
 export interface BackgroundTasks {
   run(name: string, task: () => Promise<void>): void;

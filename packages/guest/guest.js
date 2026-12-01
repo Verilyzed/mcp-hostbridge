@@ -10,6 +10,9 @@
 //   claude [args]  `hostbridge-claude`: asks the host for the shared Claude login over the
 //                relay socket, then runs `claude` with it in the environment (never on disk).
 //                Without a login (or without the relay) it runs plain `claude`.
+//   git-remote   `git-remote-hostbridge`: the remote helper for `origin` (hostbridge://origin)
+//                in isolated sandboxes. There are no git credentials here, so it only
+//                explains how to fetch and push instead.
 //   call <tool> [json-args]
 //                Minimal MCP client for checks: initialize, call one tool, print the result.
 'use strict';
@@ -247,12 +250,25 @@ function call(tool, argsJson) {
   });
 }
 
+function gitRemote() {
+  process.stderr.write(
+    [
+      'hostbridge: this sandbox has no git credentials, so git cannot reach the remote from here.',
+      '  Fetch: use the git_fetch tool of the hostbridge MCP server (or Fetch in HostBridge); it updates origin/*.',
+      '  Push:  commit, then use the git_push tool (the user approves it) or Push in HostBridge.',
+      '',
+    ].join('\n'),
+  );
+  process.exit(1);
+}
+
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === 'relay') relay();
 else if (mode === 'mcp') mcp();
 else if (mode === 'claude') claude(rest);
 else if (mode === 'call') call(rest[0], rest[1]);
+else if (mode === 'git-remote') gitRemote();
 else {
-  process.stderr.write('usage: guest.js relay | mcp | claude [args] | call <tool> [json-args]\n');
+  process.stderr.write('usage: guest.js relay | mcp | claude [args] | git-remote | call <tool> [json-args]\n');
   process.exit(2);
 }

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-/** Fixed path where the project folder appears inside every mounted-mode sandbox. */
+/** Where the agent works in every sandbox: the mounted folder, or the isolated clone. */
 export const WORKSPACE_GUEST_PATH = '/workspace';
 
 export interface SandboxMount {
@@ -42,6 +42,12 @@ export interface ExecOpts {
   user?: string;
   /** Written to the program's stdin, then stdin is closed. */
   stdin?: string;
+  /** Streams this host file to stdin (binary-safe; git bundles). */
+  stdinFile?: string;
+  /** Streams stdout into this host file (binary-safe); `stdout` is then empty. */
+  stdoutFile?: string;
+  /** Cap for `stdoutFile`; past it the program is killed and `truncated` is set. */
+  maxStdoutBytes?: number;
   cwd?: string;
   timeoutMs?: number;
 }
@@ -50,6 +56,8 @@ export interface ExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  /** Output went past a cap. */
+  truncated?: boolean;
 }
 
 export const IsolationCheck = z.object({
@@ -68,6 +76,30 @@ export const IsolationReport = z.object({
 });
 export type IsolationReport = z.infer<typeof IsolationReport>;
 
+/**
+ * Last known git state of an isolated sandbox's clone, as the sandbox reported
+ * it. Untrusted; shown to the user, never used to decide what runs.
+ */
+export const SandboxGit = z.object({
+  checkedAt: z.string(),
+  /** The worktree's branch in the sandbox; null if it does not exist there. */
+  head: z.string().nullable(),
+  /** The checked-out branch, if it is not the worktree's. */
+  otherBranch: z.string().nullable(),
+  /** `origin/<branch>` exists in the sandbox (the branch was pushed or came from the remote). */
+  upstream: z.boolean(),
+  /** Commits to push. */
+  ahead: z.number().int().nonnegative(),
+  /** Commits on the remote branch the sandbox has not merged yet. */
+  behind: z.number().int().nonnegative(),
+  /** Commits on no remote: lost when the sandbox is deleted. */
+  unpushed: z.number().int().nonnegative(),
+  changed: z.number().int().nonnegative(),
+  untracked: z.number().int().nonnegative(),
+  merged: z.boolean(),
+});
+export type SandboxGit = z.infer<typeof SandboxGit>;
+
 export const Sandbox = z.object({
   id: z.string(),
   worktreeId: z.string(),
@@ -76,6 +108,8 @@ export const Sandbox = z.object({
   /** The sandbox's default (non-root) user; Claude runs as this user. */
   guestUser: z.string().nullable(),
   isolation: IsolationReport.nullable(),
+  /** Isolated worktrees: the clone's last known state. Null for mounted ones. */
+  git: SandboxGit.nullable(),
   createdAt: z.string(),
 });
 export type Sandbox = z.infer<typeof Sandbox>;

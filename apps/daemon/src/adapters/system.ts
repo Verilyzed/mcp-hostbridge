@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import type { BackgroundTasks, Clock, IdGenerator, Timers } from '@hostbridge/core';
+import { mkdirSync } from 'node:fs';
+import { open, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '@hostbridge/core';
 import type { FastifyBaseLogger } from 'fastify';
 
 export const systemClock: Clock = { now: () => new Date() };
@@ -30,5 +33,17 @@ export class LoggedTasks implements BackgroundTasks {
 
   async drain(): Promise<void> {
     await Promise.allSettled([...this.#running]);
+  }
+}
+
+/** Private scratch files under `<home>/tmp` (0600), e.g. git bundles in transit. */
+export class DirTempFiles implements TempFiles {
+  constructor(private readonly dir: string) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
+  async create(label: string) {
+    const path = join(this.dir, `${label.replace(/[^a-z0-9-]/gi, '')}-${randomBytes(8).toString('hex')}`);
+    await (await open(path, 'wx', 0o600)).close();
+    return { path, dispose: () => rm(path, { force: true }) };
   }
 }

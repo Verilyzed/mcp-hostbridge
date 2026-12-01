@@ -3,6 +3,8 @@ import { agentChannelUseCases } from './agent-channel';
 import { claudeLoginUseCases } from './claude-login';
 import { commandRequestUseCases } from './command-requests';
 import { commandUseCases } from './commands';
+import { isolatedGitUseCases } from './isolated-git';
+import { DecisionGate } from './run-engine';
 import { marketplaceUseCases } from './marketplace';
 import { worktreeUseCases } from './worktrees';
 import { paletteUseCases } from './palettes';
@@ -16,6 +18,8 @@ import { verifyIsolation } from './verify-isolation';
 
 /** All use cases bound to one set of ports. Inbound adapters call only these. */
 export function createUseCases(deps: CoreDeps) {
+  // One gate for every approval: decideApproval settles host commands and git pushes alike.
+  const approvals = new DecisionGate();
   return {
     addProject: addProject(deps),
     listProjects: listProjects(deps),
@@ -26,7 +30,8 @@ export function createUseCases(deps: CoreDeps) {
     recoverInterrupted: recoverInterrupted(deps),
     providerInfo: providerInfo(deps),
     pickFolder: pickFolder(deps),
-    ...commandUseCases(deps),
+    ...commandUseCases(deps, approvals),
+    ...isolatedGitUseCases(deps, approvals),
     ...agentChannelUseCases(deps),
     ...paletteUseCases(deps),
     ...projectConfigUseCases(deps),

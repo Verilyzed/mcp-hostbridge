@@ -124,10 +124,10 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
         ...argv,
       ],
       opts.timeoutMs ?? 60_000,
-      opts.stdin,
+      opts,
     );
     if (r.timedOut) throw new SandboxProviderError(`Command timed out in ${ref.name}`);
-    return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr };
+    return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, truncated: r.truncated };
   }
 
   spawn(ref: SandboxRef, argv: readonly string[], opts: { user?: string } = {}): LineProcess {
@@ -177,11 +177,14 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
     return r;
   }
 
-  #run(args: string[], timeoutMs: number, stdin?: string): Promise<ProcessRunResult> {
+  /** Runs orbctl; `io` streams stdin/stdout from/to host files for binary data (git bundles). */
+  #run(args: string[], timeoutMs: number, io: Pick<ExecOpts, 'stdin' | 'stdinFile' | 'stdoutFile' | 'maxStdoutBytes'> = {}): Promise<ProcessRunResult> {
     return this.runner.run([this.#orbctl, ...args], {
       timeoutMs,
-      ...(stdin !== undefined ? { stdin } : {}),
-      maxOutputBytes: 4 * 1024 * 1024,
+      ...(io.stdin !== undefined ? { stdin: io.stdin } : {}),
+      ...(io.stdinFile !== undefined ? { stdinFile: io.stdinFile } : {}),
+      ...(io.stdoutFile !== undefined ? { stdoutFile: io.stdoutFile } : {}),
+      maxOutputBytes: io.stdoutFile !== undefined && io.maxStdoutBytes !== undefined ? io.maxStdoutBytes : 4 * 1024 * 1024,
       ...(this.#env ? { env: this.#env } : {}),
     });
   }

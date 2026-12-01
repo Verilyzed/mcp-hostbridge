@@ -53,4 +53,34 @@ export interface GitPort {
   commitsOnlyOn(repo: string, branch: string): Promise<number>;
   deleteBranch(repo: string, branch: string, opts: { force: boolean }): Promise<void>;
   deleteRemoteBranch(repo: string, remote: string, branch: string): Promise<void>;
+
+  // --- isolated worktrees: code moves as bundles; remote access uses the host's credentials ---
+
+  /** `user.name` / `user.email` from the user's global config (never the repository's). */
+  identity(repo: string): Promise<{ name: string; email: string }>;
+  /** `git fetch <remote> --prune` with the host's credentials (same safety checks as remote branch delete). */
+  fetchRemote(repo: string, remote: string): Promise<void>;
+  /** Every ref under `prefix` (e.g. `refs/remotes/`) with its commit id; symbolic refs are skipped. */
+  listRefs(repo: string, prefix: string): Promise<{ ref: string; sha: string }[]>;
+  /** The subset of `shas` that are commits in this repository. */
+  knownCommits(repo: string, shas: readonly string[]): Promise<string[]>;
+  /**
+   * Writes a bundle of `refs` without the commits reachable from `exclude`
+   * (commit ids) to `file`. False when there is nothing to send.
+   */
+  createBundle(repo: string, file: string, refs: readonly string[], exclude: readonly string[]): Promise<boolean>;
+  /**
+   * Verifies a bundle from a sandbox and fetches exactly `from` (a ref in the
+   * bundle) into `to`, with object checks. Returns the fetched commit id.
+   */
+  fetchBundle(repo: string, file: string, from: string, to: string): Promise<string>;
+  /** Pushes `from` (a local ref) to `<remote>`'s `refs/heads/<branch>`; never forced. */
+  pushRef(repo: string, remote: string, from: string, branch: string): Promise<PushOutcome>;
+  /** Deletes every ref under `prefix` (HostBridge's own `refs/hostbridge/<worktree>/`). */
+  deleteRefs(repo: string, prefix: string): Promise<void>;
 }
+
+export type PushOutcome =
+  | { ok: true; sha: string }
+  /** The remote has commits the push does not contain: fetch and rebase first. */
+  | { ok: false; rejected: 'non-fast-forward' | 'other'; message: string };

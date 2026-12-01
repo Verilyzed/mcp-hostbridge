@@ -1,15 +1,18 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
 import { type Sandbox, type SandboxRef, type SandboxSpec, WORKSPACE_GUEST_PATH } from '../domain/sandbox';
-import { baseRef, type ProvisionStep, type Worktree } from '../domain/worktree';
+import type { ProvisionStep, Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
 import { runIsolationCheck } from './isolation';
-import { sandboxName, toDomainError, transition } from './shared';
+import { seedWorkspace } from './isolated-git';
+import { resolveBranchStart, sandboxName, toDomainError, transition } from './shared';
+import { sandboxMounts } from '../sandbox/workspace';
 
 /**
  * Runs the create sequence for a worktree in state `creating`:
- * create sandbox -> start it -> prove it only sees /workspace.
+ * (mounted: git worktree) -> create sandbox -> start it -> prove it sees only
+ * what its mode allows -> bootstrap -> (isolated: seed its clone).
  * Every step is idempotent, so a retry simply runs the sequence again.
  */
 export function provisionWorktree(deps: CoreDeps) {
@@ -27,37 +30,22 @@ export function provisionWorktree(deps: CoreDeps) {
     };
 
     try {
-      // 0. branch worktrees: `git worktree add` on the host (hardened git, see GitPort)
-      if (!worktree.isDefault && worktree.branch) {
+      // 0. mounted branch worktrees: `git worktree add` on the host (hardened git, see GitPort)
+      if (worktree.mode === 'mounted' && !worktree.isDefault && worktree.branch && worktree.hostPath) {
         const existing = (await deps.git.worktreeList(project.hostPath)).find((w) => w.path === worktree?.hostPath);
         if (!existing) {
-          const create = !(await deps.git.branchExists(project.hostPath, worktree.branch));
-          // A branch that exists only on a remote is checked out tracking it (origin first).
-          let track: { remote: string; branch: string } | undefined;
-          if (create && !worktree.baseBranch) {
-            const name = worktree.branch;
-            const remote = (await deps.git.listBranches(project.hostPath)).remote.filter((r) => r.branch === name);
-            track = remote.find((r) => r.remote === 'origin') ?? remote[0];
-          }
-          const base = create && worktree.baseBranch ? baseRef(worktree.baseBranch) : undefined;
-          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, {
-            create,
-            ...(track ? { track } : {}),
-            ...(base ? { base } : {}),
-          });
+          const start = await resolveBranchStart(deps, project.hostPath, worktree);
+          await deps.git.worktreeAdd(project.hostPath, worktree.hostPath, worktree.branch, start);
         }
         await done(step);
       }
 
-      // 1. create (or reuse the sandbox this worktree already owns)
+      // 1. create (or reuse the sandbox this worktree already owns); isolated sandboxes get no mounts
       step = 'sandbox.create';
       const spec: SandboxSpec = {
         name: sandboxName(project, worktree),
         image: deps.settings.sandboxImage,
-        mounts: [
-          { hostPath: worktree.hostPath, guestPath: WORKSPACE_GUEST_PATH },
-          ...(worktree.gitCommonDir ? [{ hostPath: worktree.gitCommonDir, guestPath: worktree.gitCommonDir }] : []),
-        ],
+        mounts: sandboxMounts(worktree),
         isolateNetwork: deps.settings.isolateNetwork,
       };
       let sandbox = await deps.sandboxes.getByWorktree(worktree.id);
@@ -70,6 +58,7 @@ export function provisionWorktree(deps: CoreDeps) {
           guestPath: WORKSPACE_GUEST_PATH,
           guestUser: null,
           isolation: null,
+          git: null,
           createdAt: deps.clock.now().toISOString(),
         } satisfies Sandbox;
         await deps.sandboxes.save(sandbox);
@@ -88,7 +77,7 @@ export function provisionWorktree(deps: CoreDeps) {
       if ((await deps.provider.status(sandbox.ref)) !== 'running') await deps.provider.start(sandbox.ref);
       await done(step);
 
-      // 3. verify isolation; a sandbox that sees more than /workspace is never left running
+      // 3. verify isolation; a sandbox that sees more than it should is never left running
       step = 'sandbox.verify';
       const report = await runIsolationCheck(deps, worktree, sandbox);
       if (!report.ok) {
@@ -103,9 +92,17 @@ export function provisionWorktree(deps: CoreDeps) {
       step = 'sandbox.bootstrap';
       if (deps.settings.guestAgent !== null) {
         const guestUser = await bootstrap(deps, sandbox.ref, deps.settings.guestAgent, project.stack.aptPackages);
-        await deps.sandboxes.save({ ...sandbox, isolation: report, guestUser });
+        sandbox = { ...sandbox, isolation: report, guestUser };
+        await deps.sandboxes.save(sandbox);
       }
       await done(step);
+
+      // 5. isolated: the sandbox's own clone, seeded with a git bundle from the host
+      if (worktree.mode === 'isolated') {
+        step = 'workspace.seed';
+        await seedWorkspace(deps, project, worktree, sandbox);
+        await done(step);
+      }
 
       return ok(await transition(deps, worktree, 'ready'));
     } catch (e) {

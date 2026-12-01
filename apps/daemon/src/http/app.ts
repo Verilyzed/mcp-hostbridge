@@ -187,9 +187,30 @@ export async function buildApp(opts: AppOptions) {
   // --- Worktrees -------------------------------------------------------------
   type W = { Params: { id: string } };
   app.post<W>('/api/projects/:id/worktrees', async (req, reply) => {
-    const body = req.body as { branch?: unknown; base?: unknown } | undefined;
-    const r = await uc.createWorktree(req.params.id, body?.branch, body?.base);
+    const body = req.body as { branch?: unknown; base?: unknown; mode?: unknown } | undefined;
+    const r = await uc.createWorktree(req.params.id, body?.branch, body?.base, body?.mode);
     return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.put<W>('/api/projects/:id/default-mode', async (req, reply) => {
+    const r = await uc.setDefaultMode(req.params.id, (req.body as { mode?: unknown } | undefined)?.mode);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  // Isolated worktrees: the sandbox's clone, synced with the remote through the host.
+  app.post<W>('/api/worktrees/:id/git/refresh', async (req, reply) => {
+    const r = await uc.refreshSandboxGit(req.params.id);
+    return r.ok ? { git: r.value } : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/git/fetch', async (req, reply) => {
+    const r = await uc.fetchIntoSandbox(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/git/push', async (req, reply) => {
+    const r = await uc.pushFromSandbox(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<W>('/api/worktrees/:id/terminal', async (req, reply) => {
+    const r = await uc.worktreeTerminal(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.get<W>('/api/projects/:id/branches', async (req, reply) => {
     const r = await uc.branchSuggestions(req.params.id);

@@ -1,6 +1,7 @@
 import type { IsolationReport, Sandbox } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
 import { isolationProbeArgv, parseIsolationProbe } from '../sandbox/isolation-probe';
+import { probeExpectation } from '../sandbox/workspace';
 import type { CoreDeps } from './deps';
 
 /** Runs the isolation probe in a running sandbox, stores and publishes the report. */
@@ -15,12 +16,7 @@ export async function runIsolationCheck(
     cwd: '/',
     timeoutMs: 30_000,
   });
-  const report = parseIsolationProbe(
-    result.stdout,
-    sandbox.guestPath,
-    deps.clock.now().toISOString(),
-    worktree.gitCommonDir ? [worktree.gitCommonDir] : [],
-  );
+  const report = parseIsolationProbe(result.stdout, probeExpectation(worktree), deps.clock.now().toISOString());
   if (result.exitCode !== 0) {
     report.ok = false;
     report.checks.unshift({

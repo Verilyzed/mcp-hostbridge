@@ -4,7 +4,8 @@ export const RunStatus = z.enum(['awaiting-approval', 'running', 'finished', 'de
 export type RunStatus = z.infer<typeof RunStatus>;
 
 /** How the run was allowed (or not). */
-export const RunDecision = z.enum(['auto', 'approved', 'denied', 'expired', 'policy-deny', 'pending']);
+/** `user`: started by the user in HostBridge (e.g. the Push button), not by the agent. */
+export const RunDecision = z.enum(['auto', 'approved', 'denied', 'expired', 'policy-deny', 'pending', 'user']);
 export type RunDecision = z.infer<typeof RunDecision>;
 
 /** One row of the audit log. Kept (archived) when the project is removed. */

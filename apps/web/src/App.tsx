@@ -164,7 +164,8 @@ function JumpTo({ onClose }: { onClose: () => void }) {
   useEffect(() => setActive(0), [query]);
   const go = (t: JumpTarget | undefined, inEditor: boolean) => {
     if (!t) return;
-    if (inEditor) location.href = vscodeLink(t.hostPath);
+    // Isolated worktrees have no host folder to open in the editor: show their page.
+    if (inEditor && t.hostPath) location.href = vscodeLink(t.hostPath);
     else location.hash = deepLink(t.projectId, t.worktreeId);
     onClose();
   };
@@ -210,7 +211,7 @@ function JumpTo({ onClose }: { onClose: () => void }) {
             <li key={`${t.projectId}:${t.worktreeId ?? ''}`} id={`jump-${n}`} role="option" aria-selected={n === active}>
               <button type="button" className="jump-item" onMouseEnter={() => setActive(n)} onClick={(e) => go(t, e.metaKey || e.ctrlKey)}>
                 {t.worktreeId ? <code><Highlight text={t.label} query={query} /></code> : <strong><Highlight text={t.label} query={query} /></strong>}
-                <span className="muted small">{t.worktreeId ? t.projectName : 'project'}</span>
+                <span className="muted small">{t.worktreeId ? `${t.projectName}${t.hostPath === null ? ' · isolated' : ''}` : 'project'}</span>
               </button>
             </li>
           ))}

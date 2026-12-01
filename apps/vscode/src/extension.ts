@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { ApprovalRequest, ProjectView, WorktreeLookup } from '@hostbridge/core';
+import type { ApprovalRequest, ProjectView, WorkspaceMode, WorktreeLookup } from '@hostbridge/core';
 import { ApiError, HostBridgeClient, readDiscovery } from './client';
 
 /**
@@ -75,7 +75,9 @@ export function activate(context: vscode.ExtensionContext) {
 
   async function notifyApproval(a: ApprovalRequest) {
     const choice = await vscode.window.showWarningMessage(
-      `HostBridge: ${a.commandId} wants to run on your Mac: ${a.argv.join(' ')}`,
+      a.commandId === 'git_push'
+        ? `HostBridge: the agent wants to push: ${a.argv.join(' ')}`
+        : `HostBridge: ${a.commandId} wants to run on your Mac: ${a.argv.join(' ')}`,
       'Run it',
       'Deny',
     );
@@ -108,27 +110,37 @@ export function activate(context: vscode.ExtensionContext) {
       }),
     );
 
+  /** Starts the sandbox if needed (isolation is proven again) and opens Claude in a terminal of this window. */
+  async function openClaudeIn(found: WorktreeLookup) {
+    const c = client;
+    if (!c) throw new Error('The HostBridge daemon is not running.');
+    if (found.worktree.state !== 'ready') throw new Error(`The sandbox is ${found.worktree.state}. See the HostBridge web app.`);
+    let target = found;
+    if (found.sandboxStatus !== 'running') {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'HostBridge: starting sandbox and checking isolation…' },
+        () => c.startSandbox(found.worktree.id),
+      );
+      target = await c.terminal(found.worktree.id);
+    }
+    const argv = target.claudeArgv;
+    if (!argv?.length) throw new Error('The sandbox provider cannot open a terminal.');
+    const isolated = target.worktree.mode === 'isolated';
+    const terminal = vscode.window.createTerminal({
+      name: `Claude · ${target.worktree.branch ?? target.projectName}${isolated ? ' (isolated)' : ''}`,
+      shellPath: argv[0],
+      shellArgs: argv.slice(1),
+      iconPath: new vscode.ThemeIcon(isolated ? 'lock' : 'vm'),
+    });
+    terminal.show();
+  }
+
   command('hostbridge.openClaude', async () => {
     await refresh();
     if (!client) throw new Error('The HostBridge daemon is not running.');
     if (!current) throw new Error('This folder is not part of a HostBridge project. Add it in the HostBridge web app.');
-    if (current.worktree.state !== 'ready') throw new Error(`The sandbox is ${current.worktree.state}. See the HostBridge web app.`);
-    if (current.sandboxStatus !== 'running') {
-      await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: 'HostBridge: starting sandbox and checking isolation…' },
-        () => (client as HostBridgeClient).startSandbox(current?.worktree.id ?? ''),
-      );
-      await refresh();
-    }
-    const argv = current?.claudeArgv;
-    if (!argv?.length) throw new Error('The sandbox provider cannot open a terminal.');
-    const terminal = vscode.window.createTerminal({
-      name: `Claude · ${current?.worktree.sandbox?.ref.name ?? 'sandbox'}`,
-      shellPath: argv[0],
-      shellArgs: argv.slice(1),
-      iconPath: new vscode.ThemeIcon('vm'),
-    });
-    terminal.show();
+    await openClaudeIn(current);
+    await refresh();
   });
 
   command('hostbridge.startSandbox', async () => {
@@ -140,20 +152,29 @@ export function activate(context: vscode.ExtensionContext) {
 
   command('hostbridge.newWorktree', async () => {
     await refresh();
-    if (!client || !current) throw new Error('Open a folder of a HostBridge project first.');
+    const c = client;
+    if (!c || !current) throw new Error('Open a folder of a HostBridge project first.');
+    const projectId = current.projectId;
     const branch = await vscode.window.showInputBox({
       title: `New worktree for ${current.projectName}`,
-      prompt: 'Branch name (new or existing). HostBridge creates a git worktree and its own sandbox.',
+      prompt: 'Branch name (new or existing). HostBridge creates its own sandbox for it.',
       placeHolder: 'feature/JIRA-123-login',
     });
     if (!branch) return;
-    const wt = await client.createWorktree(current.projectId, branch.trim());
-    const c = client;
+    const project = (await c.projects()).find((p) => p.id === projectId);
+    const modes: (vscode.QuickPickItem & { mode: WorkspaceMode })[] = [
+      { mode: 'mounted', label: '$(folder) Mounted', detail: 'A git worktree folder on this Mac, shared with the sandbox. Host commands available.' },
+      { mode: 'isolated', label: '$(lock) Isolated', detail: 'The sandbox keeps its own clone; nothing is shared. Git fetch/push go through HostBridge.' },
+    ];
+    if (project?.defaultMode === 'isolated') modes.reverse();
+    const mode = await vscode.window.showQuickPick(modes, { title: `Mode for ${branch.trim()}`, placeHolder: 'How the code reaches the sandbox' });
+    if (!mode) return;
+    const wt = await c.createWorktree(projectId, branch.trim(), mode.mode);
     const ready = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: `HostBridge: creating ${branch}…`, cancellable: true },
       async (_progress, token) => {
         for (let i = 0; i < 1200 && !token.isCancellationRequested; i++) {
-          const found = await c.lookup(wt.hostPath).catch(() => null);
+          const found = await c.terminal(wt.id).catch(() => null);
           if (found && found.worktree.state !== 'creating') return found;
           await new Promise((r) => setTimeout(r, 1000));
         }
@@ -162,8 +183,13 @@ export function activate(context: vscode.ExtensionContext) {
     );
     if (!ready) return;
     if (ready.worktree.state !== 'ready') throw new Error(ready.worktree.lastError ?? `Worktree is ${ready.worktree.state}`);
+    if (ready.worktree.mode === 'isolated' || !ready.worktree.hostPath) {
+      if (await vscode.window.showInformationMessage(`Isolated worktree ${branch} is ready.`, 'Open Claude')) await openClaudeIn(ready);
+      return;
+    }
+    const folder = ready.worktree.hostPath;
     const open = await vscode.window.showInformationMessage(`Worktree ${branch} is ready.`, 'Open in New Window');
-    if (open) await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(wt.hostPath), { forceNewWindow: true });
+    if (open) await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
   });
 
   command('hostbridge.switchWorktree', async () => {
@@ -180,6 +206,8 @@ export function activate(context: vscode.ExtensionContext) {
       matchOnDetail: true,
     });
     if (!pick) return;
+    // Isolated worktrees have no folder on this Mac: open their Claude terminal here instead.
+    if (!pick.path) return openClaudeIn(await c.terminal(pick.worktreeId));
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(pick.path), { forceNewWindow: true });
   });
 
@@ -210,7 +238,9 @@ export function activate(context: vscode.ExtensionContext) {
 export function deactivate() {}
 
 interface WorktreePick extends vscode.QuickPickItem {
-  path: string;
+  worktreeId: string;
+  /** null: an isolated worktree (no host folder). */
+  path: string | null;
 }
 
 /** Every worktree of every project; the one open here is listed last. */
@@ -219,12 +249,15 @@ function worktreePickItems(projects: ProjectView[], here: string | null): Worktr
   for (const p of projects) {
     for (const w of p.worktrees) {
       if (w.state === 'deleting') continue;
-      const open = here !== null && (here === w.hostPath || here.startsWith(`${w.hostPath}/`));
+      const root = w.hostPath;
+      const open = here !== null && root !== null && (here === root || here.startsWith(`${root}/`));
+      const icon = w.isDefault ? 'root-folder' : w.mode === 'isolated' ? 'lock' : 'git-branch';
       items.push({
-        label: `$(${w.isDefault ? 'root-folder' : 'git-branch'}) ${w.isDefault ? p.name : (w.branch ?? '')}`,
-        description: `${w.isDefault ? 'main folder' : p.name}${w.state !== 'ready' ? ` · ${w.state}` : ''}${open ? ' · open here' : ''}`,
-        detail: w.hostPath,
-        path: w.hostPath,
+        label: `$(${icon}) ${w.isDefault ? p.name : (w.branch ?? '')}`,
+        description: `${w.isDefault ? 'main folder' : p.name}${w.mode === 'isolated' ? ' · isolated' : ''}${w.state !== 'ready' ? ` · ${w.state}` : ''}${open ? ' · open here' : ''}`,
+        detail: root ?? `Isolated sandbox ${w.sandbox?.ref.name ?? ''}: opens Claude in this window`,
+        worktreeId: w.id,
+        path: root,
       });
     }
   }

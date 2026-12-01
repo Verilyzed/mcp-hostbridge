@@ -35,7 +35,8 @@ import {
   SqliteSources,
   SqliteWorktrees,
 } from './adapters/sqlite/repositories';
-import { LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
+import { localSandboxScripts } from './adapters/local-sandbox-scripts';
+import { DirTempFiles, LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
 import { loadConfig } from './config';
 import { buildApp } from './http/app';
 import { RelaySupervisor } from './mcp/relay-supervisor';
@@ -60,6 +61,8 @@ async function main() {
   const fakeSocket = [join(config.home, 'fake-mcp.sock'), join(tmpdir(), `hb-fake-${config.port}.sock`)].find(
     (p) => Buffer.byteLength(p) <= 100,
   ) ?? `/tmp/hb-fake-${config.port}.sock`;
+  const fakeSandboxes = join(config.home, 'fake-sandboxes');
+  if (config.provider === 'fake') mkdirSync(fakeSandboxes, { recursive: true, mode: 0o700 });
   const provider: SandboxProvider =
     config.provider === 'fake'
       ? // Dev mode: the "sandbox" relay runs locally (see the socket path printed at start).
@@ -67,6 +70,8 @@ async function main() {
           spawner,
           mapSpawnArgv: (argv) => argv.map((a) => (a === GUEST_NODE ? process.execPath : a === GUEST_SCRIPT ? guestPath : a)),
           spawnEnv: { ...baseEnv(), HB_SOCKET: fakeSocket },
+          // Isolated worktrees: the sandbox's git runs for real in a local folder.
+          onScript: localSandboxScripts(runner, fakeSandboxes),
         })
       : new OrbStackProvider(runner, { orbctl: config.orbctl, env: baseEnv(), spawner });
 
@@ -107,9 +112,11 @@ async function main() {
     clock: systemClock,
     ids: randomIds,
     tasks,
+    tempFiles: new DirTempFiles(join(config.home, 'tmp')),
     settings: {
       sandboxImage: config.sandboxImage,
       isolateNetwork: config.isolateNetwork,
+      bundleMaxBytes: config.bundleMaxBytes,
       guestAgent,
       approvalTimeoutMs: config.approvalTimeoutMs,
       host: { os: process.platform, path: config.commandPath, env: { ...process.env } },

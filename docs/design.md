@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-11-30 · phases 0–5 implemented
+Status: draft · 2026-12-01 · phases 0–6 implemented
 
 ## Overview
 
@@ -79,7 +79,7 @@ The VM sees the project folder and one network endpoint (the MCP server); all ho
 
 - **Web UI** — manage projects, VMs, palettes, approvals and the audit log.
 - **Daemon** — Fastify API with live updates (SSE), MCP server, command runner, SQLite store.
-- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 6; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
+- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 7; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
 - **VS Code extension** — asks the daemon which VM belongs to the open folder and opens a terminal into it.
 
 ## Internal architecture
@@ -197,6 +197,8 @@ Each ticket gets its own git worktree and its own VM, created from a branch name
 
 **Create (from a branch name)**
 
+This section describes mounted worktrees; isolated ones skip the host folder and seed a clone in the sandbox instead (see *Isolated mode*).
+
 1. The user enters a branch name (new or existing) on the project page, or in the VS Code extension.
 2. HostBridge runs `git worktree add` on the host at `<project>/../<project>.worktrees/<branch>` (a `/` in the branch becomes `-`; a per-project location is not configurable yet). A new branch starts from `develop` when the repository has one (local, else `origin/develop`), otherwise from the default branch.
    The worktree's `.git` file points into the main repository's `.git` folder, so that folder is mounted into the worktree's sandbox at the same path. The isolation probe allows exactly these two mounts. The agent in a branch sandbox can therefore write the shared git metadata, which is why every host git call is hardened (see *Security model*).
@@ -218,19 +220,38 @@ Both flows run as the worktree state machine described under *Internal architect
 
 ## Isolated mode (phase 6)
 
-In isolated mode nothing is shared: the VM holds its own clone of the repository, and code moves between host and VM only through git.
+In isolated mode nothing is shared: the sandbox holds its own clone of the repository in `/workspace`, runs and tests the code itself, and reaches the host for exactly one thing: git, run by the host with the host's credentials.
 
-- **Setup:** HostBridge copies the project's commits into the VM (see *Moving code*) and checks out the branch in `/workspace`, which is a folder in the VM, not a mount.
-- **Sync:** the agent commits locally in the VM; HostBridge brings the commits back to the host on request. No git server sits in between.
-- **Editing:** the host VS Code connects over Remote-SSH to the VM folder, or the user keeps the host folder open and uses the VS Code extension to open the in-VM Claude terminal (see *Quality of life*).
-- **MCP:** the same HostBridge MCP server is available, but palettes that act on host files are disabled by default, because the host copy may differ from the VM copy.
-- **Use when:** running untrusted code, long autonomous runs, or several agents on the same repo where shared files would collide.
+**Mode is chosen per worktree.** The new-worktree field has a *Mounted | Isolated* switch, preset from the project's default mode (project settings). The main folder is always mounted: it *is* the host folder. A worktree keeps its mode for life; to change it, delete it and create it again (the branch survives).
 
-Isolated mode comes in phase 6, together with the Docker provider: create, copy in, open terminal, remove, and sync over git bundles.
+|  | Mounted | Isolated |
+| --- | --- | --- |
+| `/workspace` in the sandbox | the host folder, mounted | a git clone inside the sandbox |
+| Host folder | `<project>.worktrees/<branch>` (git worktree) | none |
+| Branch may also be checked out on the host | no (git forbids it) | yes |
+| Host commands (palettes, `request_command`) | yes, per palette policy | **off**: the sandbox runs its own code |
+| Git with the host's credentials | `git-host` palette commands | `git_fetch` / `git_push` MCP tools and *Fetch* / *Push* buttons |
+| Isolation probe | only `/workspace` (+ the main `.git`) is a host mount | **no** host mount at all |
+| Editing | host VS Code on the host folder | the Claude terminal; *Open in VS Code* is not offered (see below) |
+| Delete checks | git status of the host folder | git status inside the sandbox (start it if stopped) |
 
-**Moving code (git bundles over the provider)**
+Why host commands are off: a host command would need the agent's code on the host and would then run it there (builds, scripts, compose files), which is exactly what isolated mode avoids. A worktree that needs host tools uses mounted mode.
 
-Isolated VMs cannot reach the host, so the host starts every transfer through the provider (`orbctl run`, `docker exec`). A git bundle is a single file of commits: pure data, so the host never runs a program inside the VM to read it, and it works the same for every provider.
+**One code path, two workspace strategies**
+
+Both modes are the same worktree state machine, sandbox, relay, Claude login and UI. What differs lives in one place, `packages/core/src/sandbox/workspace.ts`:
+
+- `sandboxMounts(worktree)`: mounted → the worktree folder at `/workspace` plus the main `.git`; isolated → none.
+- `probeExpectation(worktree)`: which host mounts the isolation probe must find. Mounted: exactly those mounts; isolated: none, and `/workspace` must not come from the host.
+- Provisioning steps: mounted runs `git.worktree` first; isolated runs `workspace.seed` last (after the bootstrap).
+- `hostCommandsAllowed(worktree)`: mounted only. `list_commands`, `run_command`, `request_command` and per-command tools all check it.
+- Inspection for the delete dialog: the host's git (mounted) or the sandbox's git (isolated); both return the same `WorktreeInspection`.
+
+`Worktree` gains `mode`; `hostPath` is `null` for isolated worktrees, and every caller handles that (lookup by folder, search, reconcile, *Open in VS Code*).
+
+**Moving code: git bundles over the provider**
+
+The sandbox cannot reach the host, so the host starts every transfer through the provider (`orbctl run` with stdin/stdout streamed to a file). A git bundle is pure data: the host never runs a program from the sandbox to read it.
 
 ```mermaid
 flowchart LR
@@ -244,22 +265,36 @@ flowchart LR
   W -- "bundle out (stdout)" --> R
 ```
 
-| Step | Who | How |
-|---|---|---|
-| First copy | Host | `git fetch origin` with the host's credentials, then `git bundle create - <branch> …` piped into the VM; the VM runs `git clone` from the bundle file and checks out the branch |
-| Update the VM | Host | Host fetches `origin`; an incremental bundle (`^<last sent>`) goes in; the VM fetches it into `refs/remotes/host/*`; the agent merges or rebases itself |
-| Bring work back | Host | The VM writes `git bundle create - <branches>` to stdout; the host runs `git bundle verify` and fetches it into `refs/remotes/hb-<sandbox>/*`, never into the user's own branches |
-| Push / pull request | Host | *Push* button (or `git-host` / `gh` palette commands with approval): pushes `refs/remotes/hb-<sandbox>/<branch>` to `origin` as `<branch>` with the host's credentials |
+| Action | Who starts it | What happens |
+| --- | --- | --- |
+| Seed (provisioning) | HostBridge | Host runs `git fetch origin` (if it fails, it uses what it has), bundles `refs/remotes/*` plus the branch's start, streams it in; the sandbox runs `git init`, fetches the bundle (`refs/remotes/*` keep their names, so `origin/develop` exists in the sandbox) and checks out the branch with the same rules as mounted mode: an existing branch as it is, a remote-only branch tracking `origin/<branch>`, a new branch from `develop` (else the default branch) |
+| Fetch | Agent (`git_fetch`, runs without asking) or the *Fetch* button | Host runs `git fetch origin --prune`, then sends only what the sandbox lacks (a bundle that excludes the commits the sandbox already has) and sets the sandbox's `refs/remotes/*` to the host's. The agent merges or rebases itself |
+| Push | Agent (`git_push`, asks the user first) or the *Push* button | The sandbox writes a bundle of its branch to stdout; the host (when it does not have those commits yet) verifies it, fetches it into `refs/hostbridge/<worktree>/head` (hidden: not a branch, not a remote; removed with the worktree) and pushes that to `origin` **as the worktree's branch only**, never forced. Then the sandbox's `origin/<branch>` is updated. A rejected push (someone else pushed) tells the agent to fetch and rebase |
+| Status | Every Fetch/Push, *Refresh*, and when the card opens | The sandbox reports branch, head, commits ahead of / behind `origin/<branch>`, commits on no remote, changed and untracked files. Untrusted, shown for information only |
 
-- Bundles from the VM are treated like a fetch from a stranger's fork: size limit (`HB_BUNDLE_MAX_MB`, default 500), `git bundle verify` first, only `refs/heads/*` are taken, branch names checked like worktree branches, and the usual HostBridge git hardening applies (no hooks, no filters, no repo-local `credential.*`). Nothing is checked out on the host automatically.
-- Not chosen: the VM as a live git remote (`ext::orb … git-upload-pack`). It needs the `ext::` transport that HostBridge refuses on purpose, and it would run the VM's own `git-upload-pack`, which the agent can replace.
+- In the sandbox, `origin`'s URL is `hostbridge://origin`, served by a tiny remote helper that only prints "use the git_fetch / git_push tools or the HostBridge buttons". So a plain `git push` fails with an explanation instead of a confusing error.
+- Bundles from the sandbox are treated like a fetch from a stranger: size limit (`HB_BUNDLE_MAX_MB`, default 500), `git bundle verify`, only `refs/heads/<the worktree's branch>` is taken, `transfer.fsckObjects` on, plus the usual hardening (no hooks, no filters, no repo-local `credential.*`/`url.*`/`core.sshCommand` for the push). Nothing is checked out on the host.
+- Pushes are recorded in the audit log like host commands (`git_push`, palette `hostbridge`), and the agent's pushes wait in the normal approvals list. Auto-approved pushes are not offered yet.
+- Not chosen: the sandbox as a live git remote (`ext::orb … git-upload-pack`). It needs the `ext::` transport that HostBridge refuses on purpose, and it would run the sandbox's own `git-upload-pack`, which the agent can replace.
 
-**Git credentials: none in the VM**
+**Git credentials: none in the sandbox**
 
-- The VM gets no git credentials: no token, no `~/.git-credentials`, no credential helper, no `origin` URL with credentials, and no SSH agent (the isolation probe fails if one is visible, for OrbStack and Docker alike). Everything that talks to GitHub runs on the host with the host's own credentials.
-- Only `user.name` and `user.email` are copied from the host's git config, so commits carry the right author. Nothing else from `~/.gitconfig` goes in.
-- Commits are not signed in the VM; signing keys stay on the host.
-- Private submodules and private git dependencies are not supported in the VM (not needed by the team). If that changes later: a narrow, read-only per-project token in the Keychain, handed out over the relay by a `hostbridge-git-credential` helper for allowed hosts only, like the Claude login.
+- No token, no `~/.git-credentials`, no credential helper, no `origin` URL with credentials and no SSH agent (the isolation probe fails if one is visible).
+- Only `user.name` and `user.email` are copied from the host's global git config, so commits carry the right author. Commits are not signed in the sandbox; signing keys stay on the host.
+- Private submodules and private git dependencies are not supported in the sandbox. If that changes later: a narrow, read-only per-project token handed out over the relay by a credential helper for allowed hosts only, like the Claude login.
+
+**Editing an isolated worktree**
+
+The way in is the Claude terminal (web *Open Claude*, VS Code *Switch Worktree…*, which opens the terminal in the current window). *Open in VS Code* over Remote-SSH is deliberately not offered yet: VS Code forwards git credentials (`GIT_ASKPASS`) and can forward the SSH agent into remote windows, which would put the host's credentials into the sandbox. It can come later with those features switched off and checked.
+
+**UI**
+
+- Every worktree row has a mode badge: *Mounted* (folder icon, neutral) or *Isolated* (padlock icon, in its own violet, which no state colour uses); isolated cards also carry a violet edge. The list filter gets *Mounted* / *Isolated* chips once a project has an isolated worktree.
+- The new-worktree field gets the *Mounted | Isolated* switch (preset from the project's default) with a one-line explanation of the chosen mode and a *Make … the default* link. In isolated mode, branches checked out on the host stay selectable; a mounted pick of such a branch offers *Use an isolated sandbox* instead.
+- An isolated card shows a *Git* panel instead of the folder: `3 commits to push · 2 new on origin · 4 uncommitted`, with *Fetch*, *Push <branch>* and *Refresh*; the folded row shows the short form (`↑3 ↓2 ±4`). It has no *Open in VS Code*, and its facts say *Host commands: off*.
+- The delete dialog for an isolated worktree counts what lives only in the sandbox (changes, commits on no remote) and offers to push first. A stopped sandbox cannot be checked: start it from the dialog, or tick discard.
+
+**Not in phase 6:** the Docker provider (its containers can reach services on the Mac's localhost, so it needs its own network design: phase 7), Remote-SSH editing, auto-approved pushes, an isolated main folder.
 
 ## HostBridge MCP server
 
@@ -297,6 +332,10 @@ flowchart LR
 | `get_command_log` | Fetches the full output of an earlier run |
 | `get_project_config` | Returns the project's non-secret settings (paths, mode, enabled palettes) |
 | `request_command` | Proposes a host command no palette offers; blocks until the user runs it once, keeps it, or denies it (see *Command requests*) |
+| `git_fetch` | Isolated worktrees only: the host fetches `origin` and sends what the sandbox lacks into its `origin/*` (see *Isolated mode*) |
+| `git_push` | Isolated worktrees only: pushes the worktree's branch to `origin` with the host's credentials, after the user approves; never forced |
+
+An isolated sandbox's tool list is `git_fetch`, `git_push` and `get_project_config`: no host commands. `list_commands`, `run_command` and `request_command` refuse with a reason if called anyway.
 
 Each enabled command can also be exposed as its own MCP tool (e.g. `ios_build`), so the agent sees a clear, typed tool list instead of one generic runner. This is a per-project setting.
 
@@ -441,13 +480,13 @@ Two VS Code integrations remove most of the friction: a button in the web app th
 **Open in VS Code (web app)**
 
 - Mounted mode: opens the host folder locally (`vscode://file/<path>`), per worktree.
-- Isolated mode: opens the VM folder via Remote-SSH (`vscode://vscode-remote/ssh-remote+<vm>/home/dev/<project>`); OrbStack exposes each machine over SSH, so no extra setup is needed.
+- Isolated mode: not offered yet; isolated worktrees have no host folder, and Remote-SSH would forward git credentials into the sandbox (see *Isolated mode*).
 
 **HostBridge VS Code extension**
 
 - A status-bar button and command *HostBridge: Open Claude in VM* while the host folder is open.
 - The extension asks the daemon which worktree contains the open folder (`GET /api/lookup?path=`, deepest match by path), and the daemon returns the provider's terminal command (`orb -m <vm> -u <user> -w <path in VM> claude`), so the extension stays provider-agnostic. A stopped sandbox is started and its isolation proven again before the terminal opens.
-- Works for both modes: in mounted mode the path in VM is `/workspace`; in isolated mode it is the clone path, so you keep the host folder open in the editor while the agent works on its own copy.
+- Works for both modes: the agent always works in `/workspace` (the mount, or the sandbox's own clone). Isolated worktrees have no host folder, so *Switch Worktree…* opens their Claude terminal in the current window.
 - Extras: VM status (running / stopped) in the status bar, start VM on demand, a *HostBridge Approvals* view in the Explorer with Run/Deny, a notification for each new approval, and *New Worktree for Branch…* which opens the new worktree in a new window when ready.
 - Packaging: `pnpm --filter hostbridge-vscode package` builds `apps/vscode/hostbridge.vsix` for `code --install-extension`.
 
@@ -591,7 +630,7 @@ interface TerminalAccess {
 
 The core refuses to create a mounted-mode sandbox on a provider whose `capabilities().exclusiveMounts` is false, so a new provider can never silently weaken isolation.
 
-**Main data model:** `Project`, `Worktree` (with `state`), `Sandbox`, `Palette`, `ProjectPalette` (install + overrides), `CommandRun` (audit log), `ApprovalRequest`, `CommandRequest`.
+**Main data model:** `Project` (with `defaultMode`), `Worktree` (with `mode` and `state`), `Sandbox`, `Palette`, `ProjectPalette` (install + overrides), `CommandRun` (audit log), `ApprovalRequest`, `CommandRequest`.
 
 **Source of truth for configuration**
 
@@ -637,7 +676,7 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Agent plants symlinks (`.hostbridge`, path arguments) to reach host files | No-follow reads, `O_EXCL` writes, path params resolved and confined to the project |
 | An allowed command runs code the agent wrote (build scripts, compose files, git hooks) | Approval `ask` by default for such commands; `git-host` disables hooks; documented per palette |
 | Agent steals git credentials to push or read other repos | Isolated mode: the VM has no git credentials and no SSH agent; fetch and push run on the host. Mounted mode: the same, through `git-host` with approval |
-| Malicious bundle from an isolated VM (huge, odd refs, crafted objects) | Size limit, `git bundle verify`, only `refs/heads/*` with checked names, fetched into `refs/remotes/hb-<sandbox>/*`, never checked out automatically; usual git hardening |
+| Malicious bundle from an isolated VM (huge, odd refs, crafted objects) | Size limit, `git bundle verify`, `transfer.fsckObjects`, only the worktree's own branch is taken, fetched into hidden `refs/hostbridge/<worktree>/*`, never checked out; pushed only as that branch, never forced; usual git hardening |
 | Agent plants git hooks, `core.fsmonitor`, filter drivers or credential helpers in `.git/config`, which host git would run | Every HostBridge git call sets `core.hooksPath=/dev/null`, `core.fsmonitor=false`, blanks every configured filter driver and refuses `ext::`/`file` transports; remote operations refuse repo-local `credential.*`, `core.sshCommand`, `url.*`, `http.*` settings and non-https/ssh remotes. Tested with planted traps |
 | Agent writes a malicious file the host later executes (git hooks, `package.json` scripts, `.vscode/tasks.json`) | Warn on changes to these files in the web UI; option to mount `.git/hooks` read-only |
 | Web UI hijacked by a website (CSRF / DNS rebinding) | Daemon checks `Origin` and `Host`, requires a local session token for UI calls |
@@ -656,7 +695,8 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 3 · Central login + Flutter ✅ built, check pending | Claude login once on the host, delivered to every sandbox over the relay · `flutter` palette and stack detection | A new sandbox starts `claude` logged in without a prompt, and the agent runs `flutter_devices` on the host over MCP (`pnpm phase3:check` on the Mac) |
 | 4 · Command requests ✅ built, check pending | `request_command` MCP tool · review UI with risk hints and edit before approve · approve once / always (saved as project override) / deny · rate limit, expiry, audit · *Sign in with Claude subscription* button · per-project opt-out of the shared login | Claude proposes a host command, the user approves it once and then always, and it shows up as a project command (`pnpm phase4:check` on the Mac) |
 | 5 · Quality of life ✅ built, check pending | Worktree search, filters, sort and folding, with quick actions on the folded row · foldable project sections with a section bar · audit log filters · branch suggestions when creating a worktree · projects search, ⌘K jump-to and deep links · opt-in browser notifications · *Switch Worktree…* in the VS Code extension | A project with 20 worktrees: typing part of a branch name finds it, worktrees are folded by default, fold state survives a reload, and a notification opens the right worktree (web tests for the filter and fold logic, then by hand) |
-| 6 · Isolated mode + Docker | Isolated mode: VM with its own clone, open terminal, remove · sync with git bundles over the provider (copy in, update, bring back into `refs/remotes/hb-<sandbox>/*`) · *Push* from the host · no git credentials or SSH agent in the VM · Docker provider behind the existing provider interface | A project runs in isolated mode on Docker; Claude commits in the sandbox, the branch comes back to the host and is pushed with the host's credentials, and the sandbox holds no git credentials (`pnpm phase6:check`) |
+| 6 · Isolated mode ✅ built, check pending | Mode per worktree (*Mounted \| Isolated*) · sandbox with its own clone seeded by a git bundle · `git_fetch` / `git_push` over the host with its credentials (push asks first) · host commands off in isolated worktrees · mode badges, filter, sync line, delete checks inside the sandbox · no git credentials or SSH agent in the sandbox | An isolated worktree on OrbStack: Claude commits in the sandbox, pushes with `git_push` after approval, the branch arrives on `origin`, and the sandbox holds no git credentials and no host mount (`pnpm phase6:check --remote <scratch repo>` on the Mac) |
+| 7 · Docker provider | Docker behind the provider interface, with network isolation from the Mac's localhost (internal network + egress proxy) · contract suite green | Both modes run on Docker and the isolation probe proves no host access (`pnpm phase7:check`) |
 
 Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs), per-project read-only git tokens for private submodules in isolated VMs.
 

@@ -1,4 +1,4 @@
-import type { CommandRun } from '../domain/audit';
+import type { ApprovalRequest, CommandRun } from '../domain/audit';
 import { errors, type DomainError } from '../domain/errors';
 import { expandExec, valueProblem } from '../domain/palette';
 import { err, ok, type Result } from '../domain/result';
@@ -131,7 +131,7 @@ export function createRunEngine(deps: CoreDeps) {
       paletteVersion: cmd.paletteVersion,
       args,
       argv: [],
-      cwd: worktree.hostPath,
+      cwd: worktree.hostPath ?? '',
       decision: 'pending',
       status: 'awaiting-approval',
       exitCode: null,
@@ -207,7 +207,43 @@ export function createRunEngine(deps: CoreDeps) {
     }
   }
 
-  return { now, bind, finishRun, newRun, prepare, execute };
+  /**
+   * Shows the prepared run in the approvals list and waits for the user. Not
+   * approved (denied or expired): the run is finished as denied and an error returned.
+   */
+  async function askUser(gate: DecisionGate, run: CommandRun, description: string): Promise<Result<CommandRun, DomainError>> {
+    const approval: ApprovalRequest = {
+      id: deps.ids.next('apr'),
+      runId: run.id,
+      projectId: run.projectId,
+      worktreeId: run.worktreeId,
+      commandId: run.commandId,
+      description,
+      argv: run.argv,
+      cwd: run.cwd,
+      status: 'pending',
+      reason: null,
+      createdAt: now(),
+      expiresAt: new Date(deps.clock.now().getTime() + deps.settings.approvalTimeoutMs).toISOString(),
+      decidedAt: null,
+    };
+    await deps.approvals.save(approval);
+    deps.events.publish({ type: 'ApprovalRequested', at: approval.createdAt, projectId: run.projectId, approval });
+    const status = await gate.wait(approval.id, deps.settings.approvalTimeoutMs, deps.timers);
+    const decided = (await deps.approvals.get(approval.id)) ?? approval;
+    if (status === 'expired') {
+      const expired = { ...decided, status: 'expired' as const, decidedAt: now() };
+      await deps.approvals.save(expired);
+      deps.events.publish({ type: 'ApprovalDecided', at: now(), projectId: run.projectId, approval: expired });
+    }
+    if (status !== 'approved') {
+      await finishRun(run, { decision: status, status: 'denied', error: decided.reason, finishedAt: now() });
+      return err(errors.approvalDenied(approval.id, status, decided.reason));
+    }
+    return ok({ ...run, decision: 'approved' });
+  }
+
+  return { now, bind, finishRun, newRun, prepare, execute, askUser };
 }
 
 export type RunEngine = ReturnType<typeof createRunEngine>;

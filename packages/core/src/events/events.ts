@@ -17,6 +17,7 @@ export type DomainEvent =
     }
   | { type: 'SandboxCreated'; at: string; projectId: string; worktreeId: string; sandboxName: string }
   | { type: 'SandboxStopped'; at: string; projectId: string; worktreeId: string }
+  | { type: 'SandboxGitChanged'; at: string; projectId: string; worktreeId: string }
   | {
       type: 'SandboxIsolationChecked';
       at: string;

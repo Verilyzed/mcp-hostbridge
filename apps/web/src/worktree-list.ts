@@ -1,4 +1,4 @@
-import type { BranchSuggestion, CommandRun, ProjectView, WorktreeView } from '@hostbridge/core';
+import type { BranchSuggestion, CommandRun, ProjectView, SandboxGit, WorkspaceMode, WorktreeView } from '@hostbridge/core';
 
 /** Pure list logic for the worktree list, the projects list, ⌘K and the audit log. No React. */
 
@@ -10,9 +10,13 @@ export interface ListFilter {
   query: string;
   states: StateFilter[];
   sandbox: SandboxFilter[];
+  /** Optional: filters stored before isolated mode have none. */
+  modes?: WorkspaceMode[];
 }
 
-export const EMPTY_FILTER: ListFilter = { query: '', states: [], sandbox: [] };
+export const EMPTY_FILTER: ListFilter = { query: '', states: [], sandbox: [], modes: [] };
+
+export const isFiltering = (f: ListFilter) => f.query.trim() !== '' || f.states.length > 0 || f.sandbox.length > 0 || (f.modes?.length ?? 0) > 0;
 
 /** What the list knows about a worktree besides the worktree itself. */
 export interface WorktreeFacts {
@@ -45,7 +49,7 @@ export function matchesText(text: string, query: string): boolean {
 }
 
 export function matchesWorktree(w: WorktreeView, query: string): boolean {
-  return matchesText([label(w), w.branch ?? '', w.hostPath, w.sandbox?.ref.name ?? ''].join(' '), query);
+  return matchesText([label(w), w.branch ?? '', w.hostPath ?? '', w.mode, w.sandbox?.ref.name ?? ''].join(' '), query);
 }
 
 export function stateGroup(state: WorktreeView['state']): StateFilter {
@@ -56,6 +60,7 @@ export function filterWorktrees(list: WorktreeView[], filter: ListFilter, facts:
   return list.filter((w) => {
     if (filter.query.trim() && !matchesWorktree(w, filter.query)) return false;
     if (filter.states.length && !filter.states.includes(stateGroup(w.state))) return false;
+    if (filter.modes?.length && !filter.modes.includes(w.mode)) return false;
     if (filter.sandbox.length) {
       const running = facts(w).running;
       if (!filter.sandbox.includes(running ? 'running' : 'stopped')) return false;
@@ -122,7 +127,8 @@ export interface JumpTarget {
   projectName: string;
   worktreeId: string | null;
   label: string;
-  hostPath: string;
+  /** null: an isolated worktree, which has no folder on the host. */
+  hostPath: string | null;
 }
 
 export function jumpTargets(projects: ProjectView[]): JumpTarget[] {
@@ -142,7 +148,7 @@ export function searchTargets(targets: JumpTarget[], query: string, limit = 20):
   const q = query.trim().toLowerCase();
   if (!q) return targets.slice(0, limit);
   const scored = targets
-    .filter((t) => matchesText(`${t.label} ${t.projectName} ${t.hostPath}`, q))
+    .filter((t) => matchesText(`${t.label} ${t.projectName} ${t.hostPath ?? ''}`, q))
     .map((t) => {
       const l = t.label.toLowerCase();
       const score = l === q ? 0 : l.startsWith(q) ? 1 : l.includes(q) ? 2 : 3;
@@ -187,12 +193,19 @@ export function filterRuns(runs: CommandRun[], f: RunFilter): CommandRun[] {
 
 /**
  * Branches for the completion list under the new-worktree field: ones that can
- * get a worktree (not checked out anywhere), matching every typed word, names
- * that start with the text first. Empty text lists all (local first).
+ * get a worktree, matching every typed word, names that start with the text
+ * first. Empty text lists all (local first). Mounted worktrees need a branch
+ * that no host folder has checked out; isolated ones only one without a
+ * HostBridge worktree (`taken`), as their clone is not a host folder.
  */
-export function branchMatches(branches: BranchSuggestion[], text: string, limit = 50): BranchSuggestion[] {
+export function branchMatches(
+  branches: BranchSuggestion[],
+  text: string,
+  limit = 50,
+  opts: { mode?: WorkspaceMode; taken?: ReadonlySet<string> } = {},
+): BranchSuggestion[] {
   const q = text.trim().toLowerCase();
-  const free = branches.filter((b) => !b.checkedOut);
+  const free = branches.filter((b) => (opts.mode === 'isolated' ? !opts.taken?.has(b.name) : !b.checkedOut));
   if (!q) return free.slice(0, limit);
   return free
     .filter((b) => matchesText(b.name, q))
@@ -200,4 +213,19 @@ export function branchMatches(branches: BranchSuggestion[], text: string, limit 
     .sort((x, y) => x.score - y.score || Number(y.b.local) - Number(x.b.local) || x.b.name.localeCompare(y.b.name))
     .slice(0, limit)
     .map((x) => x.b);
+}
+
+/** An isolated sandbox's git state in words, for the card and its folded row. */
+export function syncSummary(git: SandboxGit | null | undefined): { parts: string[]; short: string | null; work: boolean } {
+  if (!git) return { parts: [], short: null, work: false };
+  // Without origin/<branch>, every commit on no remote is still to push.
+  const toPush = git.upstream ? git.ahead : git.unpushed;
+  const changed = git.changed + git.untracked;
+  const parts: string[] = [];
+  if (toPush) parts.push(`${toPush} commit${toPush === 1 ? '' : 's'} to push`);
+  if (git.behind) parts.push(`${git.behind} new on origin`);
+  if (changed) parts.push(`${changed} uncommitted`);
+  if (!parts.length) parts.push(git.upstream ? 'In sync with origin' : git.head ? 'Nothing to push yet' : 'Branch not created yet');
+  const short = [toPush ? `↑${toPush}` : '', git.behind ? `↓${git.behind}` : '', changed ? `±${changed}` : ''].filter(Boolean).join(' ') || null;
+  return { parts, short, work: toPush > 0 || changed > 0 };
 }

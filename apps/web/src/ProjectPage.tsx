@@ -446,6 +446,7 @@ const decisionTone: Record<CommandRun['decision'], string> = {
   expired: 'bad',
   'policy-deny': 'bad',
   pending: 'warn',
+  user: 'ok',
 };
 
 function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
@@ -603,7 +604,7 @@ function AuditLog({ project: p }: { project: ProjectView }) {
                     </details>
                   </td>
                   <td>
-                    <Chip tone={decisionTone[r.decision]}>{r.decision}</Chip>
+                    <Chip tone={decisionTone[r.decision]}>{r.decision === 'user' ? 'by you' : r.decision}</Chip>
                   </td>
                   <td className="num">{r.exitCode ?? '–'}</td>
                   <td className="num">{r.durationMs === null ? '–' : `${(r.durationMs / 1000).toFixed(1)} s`}</td>

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createReadStream, createWriteStream } from 'node:fs';
 import type { LineProcess, ProcessRunner, ProcessRunOptions, ProcessRunResult, ProcessSpawner } from '@hostbridge/core';
 
 const DEFAULT_MAX = 1024 * 1024;
@@ -30,17 +31,50 @@ export class NodeProcessRunner implements ProcessRunner {
         cwd: opts.cwd,
         env: opts.env ?? baseEnv(),
         shell: false,
-        stdio: [opts.stdin === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+        stdio: [opts.stdin === undefined && opts.stdinFile === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       });
-      if (opts.stdin !== undefined && child.stdin) {
+      let extraErr = '';
+      if (child.stdin) {
         child.stdin.on('error', () => {});
-        child.stdin.end(opts.stdin);
+        if (opts.stdinFile !== undefined) {
+          const source = createReadStream(opts.stdinFile);
+          source.on('error', (e) => {
+            extraErr += `cannot read ${opts.stdinFile}: ${e.message}\n`;
+            child.stdin?.destroy();
+          });
+          source.pipe(child.stdin);
+        } else if (opts.stdin !== undefined) child.stdin.end(opts.stdin);
       }
       const out = collector(max);
       const err = collector(max);
       let timedOut = false;
       let settled = false;
-      child.stdout?.on('data', out.push);
+      // Binary stdout to a file, with the same cap: past it the child is killed.
+      const file = opts.stdoutFile === undefined ? null : createWriteStream(opts.stdoutFile);
+      let fileBytes = 0;
+      let fileCut = false;
+      const fileDone = file
+        ? new Promise<void>((done) => {
+            file.on('finish', () => done());
+            file.on('error', (e) => {
+              extraErr += `cannot write ${opts.stdoutFile}: ${e.message}\n`;
+              done();
+            });
+          })
+        : Promise.resolve();
+      if (file) {
+        child.stdout?.on('data', (chunk: Buffer) => {
+          if (fileCut) return;
+          fileBytes += chunk.length;
+          if (fileBytes > max) {
+            fileCut = true;
+            child.kill('SIGKILL');
+            return;
+          }
+          file.write(chunk);
+        });
+        child.stdout?.on('end', () => file.end());
+      } else child.stdout?.on('data', out.push);
       child.stderr?.on('data', err.push);
 
       const timer =
@@ -52,17 +86,20 @@ export class NodeProcessRunner implements ProcessRunner {
               setTimeout(() => child.kill('SIGKILL'), 2000).unref();
             }, opts.timeoutMs);
 
-      const finish = (exitCode: number, extraErr = '') => {
+      const finish = (exitCode: number, why = '') => {
         if (settled) return;
         settled = true;
         if (timer) clearTimeout(timer);
-        resolve({
-          exitCode,
-          stdout: out.text(),
-          stderr: err.text() + extraErr,
-          timedOut,
-          truncated: out.truncated() || err.truncated(),
-        });
+        if (file && !file.writableFinished) file.end();
+        void fileDone.then(() =>
+          resolve({
+            exitCode,
+            stdout: out.text(),
+            stderr: err.text() + extraErr + why,
+            timedOut,
+            truncated: out.truncated() || err.truncated() || fileCut,
+          }),
+        );
       };
       child.on('error', (e: NodeJS.ErrnoException) => finish(e.code === 'ENOENT' ? 127 : 126, `${e.message}\n`));
       child.on('close', (code, signal) => finish(code ?? (signal ? 128 : 1)));

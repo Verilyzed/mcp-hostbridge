@@ -14,6 +14,8 @@ export interface DaemonConfig {
   webRoot: string;
   commandPath: string;
   approvalTimeoutMs: number;
+  /** Largest git bundle accepted from an isolated sandbox. */
+  bundleMaxBytes: number;
 }
 
 const ORBCTL_CANDIDATES = [
@@ -37,5 +39,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     webRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../../web/dist'),
     commandPath: env.HB_COMMAND_PATH ?? '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
     approvalTimeoutMs: Number(env.HB_APPROVAL_TIMEOUT_SEC ?? 600) * 1000,
+    bundleMaxBytes: Number(env.HB_BUNDLE_MAX_MB ?? 500) * 1024 * 1024,
   };
 }

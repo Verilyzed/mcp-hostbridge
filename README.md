@@ -39,9 +39,17 @@ Without OrbStack (for example inside a Linux VM), start the daemon with a fake p
 
 **Claude login:** under Settings, click *Sign in with Claude subscription* (or paste a token from `claude setup-token`, or an Anthropic API key) once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
 
+**Isolated worktrees:** next to the branch field, switch *Mounted* to *Isolated* (padlock). The sandbox then gets its own clone of the repository instead of a shared folder: nothing on your Mac is visible to it, it runs no host commands, and it has no git credentials. Its card shows what is still to push; *Fetch* and *Push* (or the agent's `git_fetch` / `git_push` tools, whose pushes you approve) run on your Mac with your credentials and push only that branch, never forced. Open Claude in it with the *Claude* button or *HostBridge: Switch Worktree…* in VS Code.
+
 **Finding things:** press `⌘K` anywhere to jump to a project or worktree (`⌘Enter` opens it in VS Code). On a project page, `/` focuses the worktree search; worktrees fold into one row each, with VS Code, Claude, start/stop and copy actions on the row. In VS Code, *HostBridge: Switch Worktree…* opens another worktree in a new window. Browser notifications are opt-in under Settings.
 
 ## "Done when" checks
+
+Phase 6, with the daemon running and a scratch repository you can push to (it pushes one throwaway branch and deletes it):
+
+```sh
+pnpm phase6:check --remote git@github.com:you/scratch.git
+```
 
 Phase 4, with the daemon running:
 
@@ -128,6 +136,7 @@ All settings are environment variables read by the daemon.
 | `HB_ISOLATE_NETWORK` | `1` | `0` lets sandboxes reach other OrbStack machines |
 | `HB_COMMAND_PATH` | Homebrew + system paths | `PATH` for host commands (launchd gives the daemon a minimal one) |
 | `HB_APPROVAL_TIMEOUT_SEC` | `600` | How long a command waits for approval |
+| `HB_BUNDLE_MAX_MB` | `500` | Largest git bundle accepted from an isolated sandbox |
 | `HB_LOG` | file | `stdout` logs to the terminal instead of `~/.hostbridge/logs/daemon.log` |
 
 ## Security notes
@@ -139,5 +148,6 @@ All settings are environment variables read by the daemon.
 - Host commands are argv templates, never shell strings. Arguments are validated against each param's enum, pattern or type; path arguments must resolve inside the project.
 - `.hostbridge/project.json` is only a proposal until you accept it, because the agent can write it.
 - The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The `git-host` palette (1.1.0) disables the same, except a repo-set credential helper: check `.git/config` before approving pushes.
+- Isolated sandboxes hold no git credentials and no SSH agent (the isolation probe checks). What they send back is a git bundle: verified, object-checked, only their own branch, fetched into hidden `refs/hostbridge/*` and never checked out on your Mac.
 - Commands that build or run project code (Xcode builds, `docker compose up`) run code the agent may have written, on your Mac. Keep those on *ask*.
 - OrbStack isolated machines share one Linux kernel; this is not a boundary against kernel exploits.

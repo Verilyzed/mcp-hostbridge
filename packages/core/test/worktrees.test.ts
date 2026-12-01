@@ -345,7 +345,7 @@ describe('helpers', () => {
   });
   it('probe allows the extra .git mount, even under /Users', () => {
     const out = ['probe=v1', 'mount=/workspace', 'mount=/Users/dev/shop/.git', 'users=present', 'mntmac=empty', 'maccmd=absent', 'sshagent=absent', 'workspace=dir', 'end=v1'].join('\n');
-    expect(parseIsolationProbe(out, '/workspace', 'now', ['/Users/dev/shop/.git']).ok).toBe(true);
-    expect(parseIsolationProbe(out, '/workspace', 'now').ok).toBe(false);
+    expect(parseIsolationProbe(out, { workspace: '/workspace', hostMounts: ['/workspace', '/Users/dev/shop/.git'] }, 'now').ok).toBe(true);
+    expect(parseIsolationProbe(out, { workspace: '/workspace', hostMounts: ['/workspace'] }, 'now').ok).toBe(false);
   });
 });

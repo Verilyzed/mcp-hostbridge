@@ -10,6 +10,8 @@ export const GUEST_NODE = '/opt/hostbridge/node/bin/node';
 export const GUEST_SCRIPT = '/opt/hostbridge/guest.js';
 export const GUEST_MCP_COMMAND = '/usr/local/bin/hostbridge-mcp';
 export const GUEST_CLAUDE_COMMAND = '/usr/local/bin/hostbridge-claude';
+/** git's remote helper for `hostbridge://` URLs (isolated sandboxes' `origin`). */
+export const GUEST_GIT_REMOTE_COMMAND = '/usr/local/bin/git-remote-hostbridge';
 export const MCP_SERVER_NAME = 'hostbridge';
 
 const NODE_VERSION = '22.23.5';
@@ -90,6 +92,7 @@ export function installGuestArgv(): string[] {
       `mv ${GUEST_SCRIPT}.tmp ${GUEST_SCRIPT}`,
       wrapper(GUEST_MCP_COMMAND, 'mcp'),
       wrapper(GUEST_CLAUDE_COMMAND, 'claude'),
+      wrapper(GUEST_GIT_REMOTE_COMMAND, 'git-remote'),
     ].join('\n'),
     'hb-install-guest',
   ];

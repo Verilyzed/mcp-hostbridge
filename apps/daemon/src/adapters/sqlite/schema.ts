@@ -6,7 +6,8 @@ export const projects = sqliteTable('projects', {
   name: text('name').notNull(),
   slug: text('slug').notNull().unique(),
   hostPath: text('host_path').notNull().unique(),
-  mode: text('mode', { enum: ['mounted', 'isolated'] }).notNull(),
+  /** Default mode for new worktrees (column name from phase 0). */
+  defaultMode: text('mode', { enum: ['mounted', 'isolated'] }).notNull(),
   stack: text('stack', { mode: 'json' })
     .notNull()
     .default(sql`'{"stacks":[],"suggestedPalettes":[],"aptPackages":[]}'`),
@@ -25,6 +26,8 @@ export const worktrees = sqliteTable('worktrees', {
     .references(() => projects.id, { onDelete: 'cascade' }),
   branch: text('branch'),
   isDefault: integer('is_default', { mode: 'boolean' }).notNull(),
+  mode: text('mode', { enum: ['mounted', 'isolated'] }).notNull().default('mounted'),
+  /** '' for isolated worktrees (no host folder); kept NOT NULL to avoid rebuilding the table. */
   hostPath: text('host_path').notNull(),
   gitCommonDir: text('git_common_dir'),
   baseBranch: text('base_branch', { mode: 'json' }).$type<{ remote: string | null; branch: string } | null>(),
@@ -49,6 +52,8 @@ export const sandboxes = sqliteTable('sandboxes', {
   guestPath: text('guest_path').notNull(),
   guestUser: text('guest_user'),
   isolation: text('isolation', { mode: 'json' }),
+  /** Isolated worktrees: last known state of the sandbox's clone. */
+  git: text('git', { mode: 'json' }),
   createdAt: text('created_at').notNull(),
 });
 

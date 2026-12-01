@@ -15,13 +15,15 @@ import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { ProcessRunner } from '../ports/process-runner';
 import type { SecretStore } from '../ports/secret-store';
 import type { TerminalAccess } from '../ports/sandbox-provider';
-import type { BackgroundTasks, Clock, IdGenerator, Timers } from '../ports/system';
+import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 export interface CoreSettings {
   /** Provider image for new sandboxes, e.g. `ubuntu`. */
   sandboxImage: string;
   /** Block other sandboxes and host IPs (internet stays reachable). */
   isolateNetwork: boolean;
+  /** Largest git bundle accepted from an isolated sandbox. */
+  bundleMaxBytes: number;
   /** Source of packages/guest/guest.js, installed into every sandbox. null skips the bootstrap. */
   guestAgent: string | null;
   /** How long a command waits for the user's approval. */
@@ -61,5 +63,7 @@ export interface CoreDeps {
   clock: Clock;
   ids: IdGenerator;
   tasks: BackgroundTasks;
+  /** Scratch files for git bundles in transit. */
+  tempFiles: TempFiles;
   settings: CoreSettings;
 }

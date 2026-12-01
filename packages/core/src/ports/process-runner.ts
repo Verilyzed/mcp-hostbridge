@@ -7,6 +7,13 @@ export interface ProcessRunOptions {
   maxOutputBytes?: number;
   /** Written to stdin, then stdin is closed. */
   stdin?: string;
+  /** Streams this host file to stdin instead (binary-safe, e.g. a git bundle). */
+  stdinFile?: string;
+  /**
+   * Streams stdout into this host file instead of `stdout` (binary-safe). Past
+   * `maxOutputBytes` the process is killed and `truncated` is set.
+   */
+  stdoutFile?: string;
 }
 
 export interface ProcessRunResult {

@@ -13,6 +13,7 @@ import type { AgentContext, RunResult } from './commands';
 import type { CoreDeps } from './deps';
 import { resolveCommands } from './effective-commands';
 import { projectConfigUseCases } from './project-config';
+import { HOST_COMMANDS_OFF, hostCommandsAllowed } from '../sandbox/workspace';
 import { createRunEngine, DecisionGate } from './run-engine';
 
 /** Requests one sandbox may make per hour. */
@@ -74,6 +75,8 @@ export function commandRequestUseCases(deps: CoreDeps) {
       if (!project) return err(errors.projectNotFound(ctx.projectId));
       const worktree = await deps.worktrees.get(ctx.worktreeId);
       if (!worktree || worktree.projectId !== ctx.projectId) return err(errors.worktreeNotFound(ctx.worktreeId));
+      const root = hostCommandsAllowed(worktree) ? worktree.hostPath : null;
+      if (!root) return err(errors.commandNotAllowed(proposal.id, HOST_COMMANDS_OFF));
 
       const checked = parseCommandSpec({ ...proposal, approval: 'ask' });
       if (!checked.ok) return err(errors.invalidArguments(checked.issues));
@@ -91,7 +94,7 @@ export function commandRequestUseCases(deps: CoreDeps) {
         return err(errors.requestLimit(`At most ${MAX_REQUESTS_PER_HOUR} command requests per hour; ask the user directly`));
       }
 
-      const bound = await engine.bind(worktree.hostPath, asEffective(spec), args);
+      const bound = await engine.bind(root, asEffective(spec), args);
       if (!bound.ok) return bound;
 
       const request: CommandRequest = {
@@ -130,7 +133,7 @@ export function commandRequestUseCases(deps: CoreDeps) {
         if (saved) cmd = saved;
       }
       const run = { ...engine.newRun(ctx, worktree, cmd, args), decision: 'approved' as const };
-      const prepared = await engine.prepare(run, cmd, worktree.hostPath);
+      const prepared = await engine.prepare(run, cmd, root);
       if (!prepared.ok) {
         const detail = prepared.error.message;
         return err(

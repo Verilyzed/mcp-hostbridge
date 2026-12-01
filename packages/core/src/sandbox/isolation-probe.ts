@@ -40,16 +40,22 @@ export function isolationProbeArgv(guestPath: string): string[] {
 }
 
 /**
+ * What the probe must find. Mounted mode: exactly the workspace (and, for a
+ * branch worktree, the main `.git`) come from the host. Isolated mode: no host
+ * folder at all, so `hostMounts` is empty and the workspace must not be one.
+ */
+export interface ProbeExpectation {
+  /** Where the agent works, e.g. /workspace. */
+  workspace: string;
+  /** The only host mounts allowed, all required. */
+  hostMounts: readonly string[];
+}
+
+/**
  * Turns probe output into a report. Fails closed: missing or unexpected output
  * marks the check as failed rather than passing it.
  */
-export function parseIsolationProbe(
-  stdout: string,
-  guestPath: string,
-  checkedAt: string,
-  /** Other host folders this sandbox is meant to see (a branch worktree's main `.git`). */
-  alsoAllowed: readonly string[] = [],
-): IsolationReport {
+export function parseIsolationProbe(stdout: string, expect: ProbeExpectation, checkedAt: string): IsolationReport {
   const values = new Map<string, string[]>();
   for (const raw of stdout.split('\n')) {
     const line = raw.trim();
@@ -62,8 +68,11 @@ export function parseIsolationProbe(
   const one = (key: string) => values.get(key)?.[0];
   const complete = one('probe') === 'v1' && one('end') === 'v1';
   const hostMounts = [...new Set((values.get('mount') ?? []).map(unescapeMountPath))].sort();
-  const unexpected = hostMounts.filter((m) => m !== guestPath && !alsoAllowed.includes(m));
-  const usersExplained = alsoAllowed.some((m) => m.startsWith('/Users/'));
+  const unexpected = hostMounts.filter((m) => !expect.hostMounts.includes(m));
+  const missing = expect.hostMounts.filter((m) => !hostMounts.includes(m));
+  const usersExplained = expect.hostMounts.some((m) => m.startsWith('/Users/'));
+  const shared = expect.hostMounts.includes(expect.workspace);
+  const { workspace } = expect;
 
   const checks: IsolationCheck[] = [
     {
@@ -71,20 +80,26 @@ export function parseIsolationProbe(
       ok: complete,
       detail: complete ? 'Probe ran to the end' : 'Probe output was missing or incomplete',
     },
+    shared
+      ? {
+          id: 'workspace-mounted',
+          ok: complete && missing.length === 0 && one('workspace') === 'dir',
+          detail: missing.length === 0 ? `${workspace} is mounted from the host` : `${missing.join(' and ')} not mounted from the host`,
+        }
+      : {
+          id: 'workspace-not-shared',
+          ok: complete && !hostMounts.includes(workspace),
+          detail: hostMounts.includes(workspace) ? `${workspace} comes from the host` : `${workspace} is the sandbox's own folder`,
+        },
     {
-      id: 'workspace-mounted',
-      ok: complete && hostMounts.includes(guestPath) && one('workspace') === 'dir',
-      detail: hostMounts.includes(guestPath)
-        ? `${guestPath} is mounted from the host`
-        : `${guestPath} is not mounted from the host`,
-    },
-    {
-      id: 'only-workspace-shared',
+      id: shared ? 'only-workspace-shared' : 'no-host-folders',
       ok: complete && unexpected.length === 0,
       detail:
-        unexpected.length === 0
-          ? `No host folders other than ${[guestPath, ...alsoAllowed].join(' and ')} are mounted`
-          : `Other host folders are mounted: ${unexpected.join(', ')}`,
+        unexpected.length > 0
+          ? `Other host folders are mounted: ${unexpected.join(', ')}`
+          : expect.hostMounts.length
+            ? `No host folders other than ${expect.hostMounts.join(' and ')} are mounted`
+            : 'No host folder is mounted',
     },
     {
       id: 'no-mac-home',

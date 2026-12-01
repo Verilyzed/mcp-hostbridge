@@ -129,6 +129,49 @@ describe('HostGit', () => {
     expect(pwned()).toEqual([]);
   });
 
+  it('moves bundles in and out of the trapped repo without running anything (isolated mode)', async () => {
+    const g = hostGit();
+    const safe = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'filter.evil.clean=', '-c', 'filter.evil.smudge=', '-c', 'filter.evil.process='];
+    const main = git(repo, ...safe, 'rev-parse', 'main').trim();
+    git(repo, ...safe, 'update-ref', 'refs/remotes/origin/main', main);
+    expect(await g.listRefs(repo, 'refs/remotes/')).toEqual([{ ref: 'refs/remotes/origin/main', sha: main }]);
+    expect(await g.knownCommits(repo, [main, 'f'.repeat(40), 'not-a-sha'])).toEqual([main]);
+
+    // "Sandbox": a separate repo that got the host's commits and added one.
+    const sandbox = join(dir, 'sandbox');
+    const inBundle = join(dir, 'in.bundle');
+    expect(await g.createBundle(repo, inBundle, ['refs/remotes/origin/main'], [])).toBe(true);
+    expect(await g.createBundle(repo, join(dir, 'empty.bundle'), ['refs/remotes/origin/main'], [main])).toBe(false);
+    git(dir, 'init', '-q', '-b', 'work', sandbox);
+    git(sandbox, 'fetch', '-q', inBundle, '+refs/remotes/*:refs/remotes/*');
+    git(sandbox, 'checkout', '-q', '-b', 'feature', 'refs/remotes/origin/main');
+    writeFileSync(join(sandbox, 'c.md'), 'c\n');
+    git(sandbox, 'add', 'c.md');
+    git(sandbox, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'c');
+    const head = git(sandbox, 'rev-parse', 'HEAD').trim();
+    const out = join(dir, 'out.bundle');
+    git(sandbox, 'bundle', 'create', '-q', out, 'refs/heads/feature', '--not', '--remotes');
+
+    await expect(g.fetchBundle(repo, out, 'refs/heads/other', 'refs/hostbridge/wt_1/head')).rejects.toThrow(/has no refs\/heads\/other/);
+    await expect(g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/heads/main')).rejects.toThrow(/not a HostBridge ref/);
+    expect(await g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/hostbridge/wt_1/head')).toBe(head);
+    expect(await g.listRefs(repo, 'refs/hostbridge/')).toEqual([{ ref: 'refs/hostbridge/wt_1/head', sha: head }]);
+    expect((await g.listBranches(repo)).local).toEqual(['main']); // never a branch of the user's
+    await g.deleteRefs(repo, 'refs/hostbridge/wt_1/');
+    expect(await g.listRefs(repo, 'refs/hostbridge/')).toEqual([]);
+    await expect(g.deleteRefs(repo, 'refs/heads/')).rejects.toThrow(/not a HostBridge ref prefix/);
+    expect(pwned()).toEqual([]);
+  });
+
+  it('refuses to push or fetch with risky repo config, like remote branch delete', async () => {
+    git(repo, 'remote', 'add', 'origin', 'https://example.invalid/shop.git');
+    git(repo, 'config', 'url.ext::sh -c touch.insteadOf', 'https://');
+    await expect(hostGit().fetchRemote(repo, 'origin')).rejects.toThrow(/url\./);
+    await expect(hostGit().pushRef(repo, 'origin', 'f'.repeat(40), 'x')).rejects.toThrow(/url\./);
+    await expect(hostGit().pushRef(repo, 'origin', 'HEAD', 'x')).rejects.toThrow(/cannot push HEAD/);
+    expect(pwned()).toEqual([]);
+  });
+
   it('returns null outside a repository', async () => {
     expect(await hostGit().repoInfo(canary)).toBeNull();
   });

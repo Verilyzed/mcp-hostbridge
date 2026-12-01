@@ -1,6 +1,6 @@
 import { mkdir, realpath, rmdir } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import type { BranchList, GitPort, ProcessRunner, RepoInfo, WorktreeInspection } from '@hostbridge/core';
+import type { BranchList, GitPort, ProcessRunner, PushOutcome, RepoInfo, WorktreeInspection } from '@hostbridge/core';
 
 /**
  * Git settings in the repository are written by the agent (mounted mode), so
@@ -17,19 +17,29 @@ const BASE = [
 ];
 const DANGEROUS_LOCAL = /^(credential\.|core\.sshcommand$|core\.askpass$|core\.gitproxy$|url\.|http\.|remote\.[^.]+\.(uploadpack|receivepack|proxy|vcs)$)/i;
 const REMOTE_URL = /^(https:\/\/|ssh:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)/;
+const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+/** Refs HostBridge bundles for a sandbox: branches and remote-tracking branches only. */
+const SAFE_REF = /^refs\/(heads|remotes)\/[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 
 export class HostGit implements GitPort {
   constructor(
     private readonly runner: ProcessRunner,
     private readonly env: Record<string, string>,
     private readonly git = 'git',
+    /** Tests only: allow a local bare repository as the remote (production accepts https and ssh only). */
+    private readonly testing: { fileRemotes?: boolean } = {},
   ) {}
 
-  async #raw(cwd: string, args: string[], extra: string[] = []) {
+  get #remoteExtra(): string[] {
+    return this.testing.fileRemotes ? ['-c', 'protocol.file.allow=always'] : [];
+  }
+
+  async #raw(cwd: string, args: string[], extra: string[] = [], io: { stdin?: string; timeoutMs?: number } = {}) {
     return this.runner.run([this.git, ...BASE, ...extra, '-C', cwd, ...args], {
       env: { ...this.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
-      timeoutMs: 120_000,
+      timeoutMs: io.timeoutMs ?? 120_000,
       maxOutputBytes: 8 * 1024 * 1024,
+      ...(io.stdin !== undefined ? { stdin: io.stdin } : {}),
     });
   }
 
@@ -49,8 +59,8 @@ export class HostGit implements GitPort {
     ]);
   }
 
-  async #git(cwd: string, args: string[]): Promise<string> {
-    const r = await this.#raw(cwd, args, await this.#filterOverrides(cwd));
+  async #git(cwd: string, args: string[], io: { stdin?: string; timeoutMs?: number; extra?: string[] } = {}): Promise<string> {
+    const r = await this.#raw(cwd, args, [...(await this.#filterOverrides(cwd)), ...(io.extra ?? [])], io);
     if (r.exitCode !== 0 || r.timedOut) {
       throw new Error(`git ${args[0]} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
     }
@@ -181,6 +191,17 @@ export class HostGit implements GitPort {
   }
 
   async deleteRemoteBranch(repo: string, remote: string, branch: string) {
+    await this.#safeRemote(repo, remote, 'delete the remote branch');
+    await this.#git(repo, ['push', remote, '--delete', branch]);
+  }
+
+  /**
+   * Before talking to a remote with the user's credentials: the repository's own
+   * config must not be able to run programs or redirect credentials, and the
+   * remote must be plain https or ssh.
+   */
+  async #safeRemote(repo: string, remote: string, what: string): Promise<string> {
+    if (!/^[A-Za-z0-9._-]+$/.test(remote)) throw new Error(`invalid remote name ${remote}`);
     const scoped = await this.#raw(repo, ['config', '--show-scope', '--name-only', '--get-regexp', '.']);
     const risky = scoped.stdout
       .split('\n')
@@ -189,11 +210,100 @@ export class HostGit implements GitPort {
       .map(([, key]) => key);
     if (risky.length) {
       throw new Error(
-        `the repository's own git config sets ${risky.join(', ')}, which could run programs or redirect credentials on the host; delete the remote branch yourself after checking .git/config`,
+        `the repository's own git config sets ${risky.join(', ')}, which could run programs or redirect credentials on the host; ${what} yourself after checking .git/config`,
       );
     }
+    const allowed = (u: string) => REMOTE_URL.test(u) || (this.testing.fileRemotes === true && u.startsWith('/'));
     const url = (await this.#git(repo, ['remote', 'get-url', '--push', remote])).trim();
-    if (!REMOTE_URL.test(url)) throw new Error(`remote ${remote} has an unsupported URL (${url}); only https and ssh are used`);
-    await this.#git(repo, ['push', remote, '--delete', branch]);
+    if (!allowed(url)) throw new Error(`remote ${remote} has an unsupported URL (${url}); only https and ssh are used`);
+    const fetchUrl = (await this.#git(repo, ['remote', 'get-url', remote])).trim();
+    if (!allowed(fetchUrl)) throw new Error(`remote ${remote} has an unsupported URL (${fetchUrl}); only https and ssh are used`);
+    return url;
+  }
+
+  // --- isolated worktrees -------------------------------------------------
+
+  async identity(repo: string) {
+    const get = async (key: string) => {
+      const r = await this.#raw(repo, ['config', '--global', '--get', key]);
+      return r.exitCode === 0 ? r.stdout.trim().slice(0, 200) : '';
+    };
+    return { name: await get('user.name'), email: await get('user.email') };
+  }
+
+  async fetchRemote(repo: string, remote: string) {
+    await this.#safeRemote(repo, remote, 'fetch');
+    await this.#git(repo, ['fetch', '--prune', '--no-recurse-submodules', remote], { timeoutMs: 10 * 60_000, extra: this.#remoteExtra });
+  }
+
+  async listRefs(repo: string, prefix: string) {
+    const out = await this.#git(repo, ['for-each-ref', '--format=%(objectname) %(refname) %(symref)', prefix]);
+    const refs: { ref: string; sha: string }[] = [];
+    for (const line of out.split('\n')) {
+      const [sha, ref, symref] = line.split(' ');
+      if (sha && ref && !symref) refs.push({ ref, sha });
+    }
+    return refs;
+  }
+
+  async knownCommits(repo: string, shas: readonly string[]) {
+    const wanted = shas.filter((s) => SHA.test(s));
+    if (!wanted.length) return [];
+    const out = await this.#git(repo, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { stdin: `${wanted.join('\n')}\n` });
+    const known = new Set(
+      out
+        .split('\n')
+        .map((l) => l.split(' '))
+        .filter(([, type]) => type === 'commit')
+        .map(([sha]) => sha),
+    );
+    return wanted.filter((s) => known.has(s));
+  }
+
+  async createBundle(repo: string, file: string, refs: readonly string[], exclude: readonly string[]) {
+    for (const ref of refs) if (!SAFE_REF.test(ref)) throw new Error(`not a branch ref: ${ref}`);
+    const revs = [...refs, ...exclude.filter((s) => SHA.test(s)).map((s) => `^${s}`)];
+    const r = await this.#raw(repo, ['bundle', 'create', '-q', file, '--stdin'], await this.#filterOverrides(repo), {
+      stdin: `${revs.join('\n')}\n`,
+      timeoutMs: 10 * 60_000,
+    });
+    if (r.exitCode === 0) return true;
+    if (/empty bundle/i.test(r.stderr)) return false;
+    throw new Error(`git bundle create failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
+  }
+
+  async fetchBundle(repo: string, file: string, from: string, to: string) {
+    if (!/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(from) || from.includes('..')) throw new Error(`not a branch ref: ${from}`);
+    if (!/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(to)) throw new Error(`not a HostBridge ref: ${to}`);
+    // Data from the sandbox: verify it, take exactly one ref, check every object.
+    await this.#git(repo, ['bundle', 'verify', '-q', file], { timeoutMs: 10 * 60_000 });
+    const heads = await this.#git(repo, ['bundle', 'list-heads', file]);
+    if (!heads.split('\n').some((l) => l.split(' ')[1] === from)) throw new Error(`the bundle from the sandbox has no ${from}`);
+    await this.#git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', file, `+${from}:${to}`], {
+      extra: ['-c', 'protocol.file.allow=always', '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true'],
+      timeoutMs: 10 * 60_000,
+    });
+    return (await this.#git(repo, ['rev-parse', '--verify', `${to}^{commit}`])).trim();
+  }
+
+  async pushRef(repo: string, remote: string, from: string, branch: string): Promise<PushOutcome> {
+    if (!SHA.test(from) && !/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(from)) throw new Error(`cannot push ${from}`);
+    if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..') || branch.startsWith('-')) throw new Error(`invalid branch ${branch}`);
+    await this.#safeRemote(repo, remote, 'push');
+    const sha = (await this.#git(repo, ['rev-parse', '--verify', `${from}^{commit}`])).trim();
+    const extra = [...(await this.#filterOverrides(repo)), ...this.#remoteExtra];
+    const r = await this.#raw(repo, ['push', '--porcelain', '--no-recurse-submodules', remote, `${sha}:refs/heads/${branch}`], extra, {
+      timeoutMs: 10 * 60_000,
+    });
+    if (r.exitCode === 0) return { ok: true, sha };
+    const text = `${r.stdout}\n${r.stderr}`;
+    const message = text.trim().split('\n').filter(Boolean).slice(-4).join(' ');
+    if (/non-fast-forward|fetch first|\[rejected\]/.test(text)) return { ok: false, rejected: 'non-fast-forward', message };
+    return { ok: false, rejected: 'other', message };
+  }
+
+  async deleteRefs(repo: string, prefix: string) {
+    if (!/^refs\/hostbridge\/[A-Za-z0-9_-]+\/$/.test(prefix)) throw new Error(`not a HostBridge ref prefix: ${prefix}`);
+    for (const { ref } of await this.listRefs(repo, prefix)) await this.#git(repo, ['update-ref', '-d', ref]);
   }
 }

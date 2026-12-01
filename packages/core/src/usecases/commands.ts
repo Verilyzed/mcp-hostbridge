@@ -3,6 +3,7 @@ import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { decide, type EffectiveCommand, type PolicyDecision } from '../policy/command-policy';
+import { HOST_COMMANDS_OFF, hostCommandsAllowed } from '../sandbox/workspace';
 import type { CoreDeps } from './deps';
 import { paramsJsonSchema, resolveCommands } from './effective-commands';
 import { type AgentContext, createRunEngine, DecisionGate, type RunResult, tail } from './run-engine';
@@ -22,8 +23,8 @@ export interface CommandInfo {
 }
 
 
-export function commandUseCases(deps: CoreDeps) {
-  const gate = new DecisionGate();
+/** `gate` is shared with every use case that waits for an approval (git_push). */
+export function commandUseCases(deps: CoreDeps, gate: DecisionGate = new DecisionGate()) {
   const engine = createRunEngine(deps);
   const now = engine.now;
 
@@ -52,8 +53,10 @@ export function commandUseCases(deps: CoreDeps) {
       return ok({ commands: loaded.commands.map(info), problems: loaded.problems });
     },
 
-    /** For the agent: only commands that are not denied. */
+    /** For the agent: only commands that are not denied; none in isolated worktrees. */
     async listAgentCommands(ctx: AgentContext): Promise<CommandInfo[]> {
+      const worktree = await deps.worktrees.get(ctx.worktreeId);
+      if (!worktree || !hostCommandsAllowed(worktree)) return [];
       const loaded = await loadCommands(ctx.projectId);
       return (loaded?.commands ?? []).map(info).filter((c) => c.policy.decision !== 'deny');
     },
@@ -67,6 +70,8 @@ export function commandUseCases(deps: CoreDeps) {
       if (!loaded) return err(errors.projectNotFound(ctx.projectId));
       const worktree = await deps.worktrees.get(ctx.worktreeId);
       if (!worktree || worktree.projectId !== ctx.projectId) return err(errors.worktreeNotFound(ctx.worktreeId));
+      const root = hostCommandsAllowed(worktree) ? worktree.hostPath : null;
+      if (!root) return err(errors.commandNotAllowed(commandId, HOST_COMMANDS_OFF));
       const cmd = loaded.commands.find((c) => c.spec.id === commandId);
       if (!cmd) return err(errors.commandNotAllowed(commandId, 'no such command in this project'));
 
@@ -77,41 +82,14 @@ export function commandUseCases(deps: CoreDeps) {
         return err(errors.commandNotAllowed(commandId, policy.reason));
       }
 
-      const prepared = await engine.prepare(base, cmd, worktree.hostPath);
+      const prepared = await engine.prepare(base, cmd, root);
       if (!prepared.ok) return prepared;
       let run = prepared.value;
-      const { argv, cwd } = run;
 
       if (policy.decision === 'ask') {
-        const approval: ApprovalRequest = {
-          id: deps.ids.next('apr'),
-          runId: run.id,
-          projectId: ctx.projectId,
-          worktreeId: ctx.worktreeId,
-          commandId,
-          description: cmd.spec.description,
-          argv,
-          cwd,
-          status: 'pending',
-          reason: null,
-          createdAt: now(),
-          expiresAt: new Date(deps.clock.now().getTime() + deps.settings.approvalTimeoutMs).toISOString(),
-          decidedAt: null,
-        };
-        await deps.approvals.save(approval);
-        deps.events.publish({ type: 'ApprovalRequested', at: approval.createdAt, projectId: ctx.projectId, approval });
-        const status = await gate.wait(approval.id, deps.settings.approvalTimeoutMs, deps.timers);
-        const decided = (await deps.approvals.get(approval.id)) ?? approval;
-        if (status === 'expired') {
-          const expired = { ...decided, status: 'expired' as const, decidedAt: now() };
-          await deps.approvals.save(expired);
-          deps.events.publish({ type: 'ApprovalDecided', at: now(), projectId: ctx.projectId, approval: expired });
-        }
-        if (status !== 'approved') {
-          await engine.finishRun(run, { decision: status, status: 'denied', error: decided.reason, finishedAt: now() });
-          return err(errors.approvalDenied(approval.id, status, decided.reason));
-        }
-        run = { ...run, decision: 'approved' };
+        const approved = await engine.askUser(gate, run, cmd.spec.description);
+        if (!approved.ok) return approved;
+        run = approved.value;
       } else run = { ...run, decision: 'auto' };
 
       return engine.execute(run, cmd);
@@ -170,15 +148,24 @@ export function commandUseCases(deps: CoreDeps) {
     async agentProjectConfig(ctx: AgentContext) {
       const loaded = await loadCommands(ctx.projectId);
       if (!loaded) return err(errors.projectNotFound(ctx.projectId));
-      const { project, commands, problems } = loaded;
+      const worktree = await deps.worktrees.get(ctx.worktreeId);
+      const { project, problems } = loaded;
+      const isolated = !worktree || !hostCommandsAllowed(worktree);
+      const commands = isolated ? [] : loaded.commands;
       return ok({
         project: project.name,
-        mode: project.mode,
+        mode: worktree?.mode ?? 'mounted',
         workspace: WORKSPACE_GUEST_PATH,
+        ...(isolated
+          ? {
+              hostCommands: HOST_COMMANDS_OFF,
+              git: 'This sandbox has its own clone in /workspace and no git credentials. git_fetch updates origin/* from the remote; git_push pushes this worktree\'s branch (the user approves it).',
+            }
+          : {}),
         stacks: project.stack.stacks,
         palettes: project.config.palettes,
         commands: commands.map((c) => ({ id: c.spec.id, policy: decide(c, deps.settings.host).decision })),
-        commandTools: project.config.mcp.commandTools,
+        commandTools: !isolated && project.config.mcp.commandTools,
         problems,
         howToChange:
           'Edit .hostbridge/project.json in /workspace to propose changes; they apply only after the user accepts them in HostBridge.',

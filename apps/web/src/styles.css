@@ -12,6 +12,8 @@
   --warn: #9a5b00;
   --warn-bg: #fff4e0;
   --bad: #b3261e;
+  /* Isolated mode: its own hue, apart from state colours. */
+  --isolated: #5b47b0;
   --font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   --radius: 8px;
@@ -31,6 +33,7 @@
     --warn: #f0b44c;
     --warn-bg: #2b2210;
     --bad: #f2867d;
+    --isolated: #b3a2f2;
     color-scheme: dark;
   }
 }
@@ -47,6 +50,7 @@
   --warn: #f0b44c;
   --warn-bg: #2b2210;
   --bad: #f2867d;
+  --isolated: #b3a2f2;
   color-scheme: dark;
 }
 
@@ -301,3 +305,38 @@ input.search { min-width: 220px; flex: 1; }
 .tag-remote { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .combo-help { padding: 6px 10px 2px; margin-top: 4px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); cursor: default; }
 .new-worktree > p:empty { display: none; }
+
+/* Mounted vs isolated: a folder (shared with this Mac) or a padlock (own clone) in its own hue. */
+.mode-icon { flex: none; vertical-align: -2px; }
+.mode-badge {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; line-height: 18px;
+  padding: 0 7px; border-radius: 4px; white-space: nowrap; letter-spacing: 0.02em;
+}
+.mode-badge.mode-mounted { color: var(--muted); background: var(--sunken); }
+.mode-badge.mode-isolated { color: var(--isolated); background: color-mix(in srgb, var(--isolated) 14%, transparent); }
+.worktree.mode-isolated { box-shadow: inset 3px 0 0 var(--isolated); }
+.worktree.mode-isolated.focused { box-shadow: inset 3px 0 0 var(--isolated), 0 0 0 1px var(--accent); }
+.filter-chip.mode-chip { display: inline-flex; align-items: center; gap: 4px; }
+.filter-chip.mode-isolated[aria-pressed='true'] { background: var(--isolated); border-color: var(--isolated); color: var(--surface); }
+.sync-chip { font: 600 12px/18px var(--font-mono); color: var(--isolated); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Mode switch of the new-worktree form: native radios, drawn as a segmented control. */
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; padding: 2px; margin: 0; gap: 2px; background: var(--sunken); }
+.seg { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 4px; font-size: 13px; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.seg:has(input:checked) { background: var(--surface); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.12); }
+.seg.mode-isolated:has(input:checked) { color: var(--isolated); }
+.seg:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mode-hint { display: flex; gap: 6px; align-items: baseline; justify-content: flex-end; flex-wrap: wrap; text-align: right; }
+.mode-hint.mode-isolated { color: var(--isolated); }
+
+/* Isolated card: git in the sandbox */
+.sync { display: grid; gap: 8px; padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--isolated) 6%, var(--surface)); border: 1px solid color-mix(in srgb, var(--isolated) 25%, var(--line)); }
+.sync-head { gap: 6px 12px; align-items: baseline; }
+.sync p { margin: 0; }
+
+@media (max-width: 640px) {
+  .segmented { width: 100%; }
+  .seg { flex: 1; justify-content: center; }
+  .mode-hint { justify-content: flex-start; text-align: left; }
+}

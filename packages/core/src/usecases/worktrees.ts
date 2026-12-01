@@ -3,10 +3,12 @@ import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { claudeLaunchArgv } from '../sandbox/bootstrap';
 import type { WorktreeView } from '../domain/views';
-import { BaseBranch, branchNameProblem, branchSlug, type Worktree } from '../domain/worktree';
+import type { Project } from '../domain/project';
+import { BaseBranch, branchNameProblem, branchSlug, WorkspaceMode, type Worktree } from '../domain/worktree';
 import type { BranchList, WorktreeInspection } from '../ports/git';
 import type { CoreDeps } from './deps';
 import { runIsolationCheck } from './isolation';
+import { hostbridgeRefPrefix, inspectSandbox } from './isolated-git';
 import { provisionWorktree } from './provision-worktree';
 import { toDomainError, transition } from './shared';
 
@@ -87,9 +89,57 @@ export function worktreeUseCases(deps: CoreDeps) {
     return (await deps.runs.listByStatus(['running', 'awaiting-approval'])).filter((r) => r.worktreeId === worktreeId).length;
   }
 
+  /**
+   * What deleting would lose. Mounted: the host folder's git. Isolated: the
+   * sandbox's clone, which must be running to be checked. `error`: it could not
+   * be checked, so nothing can be promised.
+   */
+  async function inspectForDelete(
+    project: Project,
+    wt: Worktree,
+  ): Promise<{ inspection: WorktreeInspection | null; error: string | null; registered: boolean }> {
+    const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    if (wt.mode === 'isolated') {
+      const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+      const status = sandbox ? await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const) : 'missing';
+      if (!sandbox || status === 'missing') return { inspection: null, error: null, registered: false };
+      if (status !== 'running') {
+        return { inspection: null, error: 'the sandbox is stopped; start it to check for work that exists only there', registered: false };
+      }
+      try {
+        return { inspection: await inspectSandbox(deps, project, wt, sandbox), error: null, registered: false };
+      } catch (e) {
+        return { inspection: null, error: message(e), registered: false };
+      }
+    }
+    const repo = await deps.git.repoInfo(project.hostPath);
+    const registered = (await deps.git.worktreeList(project.hostPath)).some((w) => w.path === wt.hostPath);
+    // Not registered any more (half-deleted): nothing local to lose.
+    if (!registered || !wt.hostPath || !wt.branch) return { inspection: null, error: null, registered };
+    try {
+      return { inspection: await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null), error: null, registered };
+    } catch (e) {
+      return { inspection: null, error: message(e), registered };
+    }
+  }
+
+  /** argv that opens Claude in the sandbox at `guestCwd`, when it can be opened. */
+  async function claudeTerminal(wt: Worktree, guestCwd: string) {
+    const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+    const status = sandbox ? await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const) : null;
+    const claudeArgv =
+      sandbox && deps.terminal && wt.state === 'ready'
+        ? deps.terminal.attachArgv(sandbox.ref, guestCwd, claudeLaunchArgv(), sandbox.guestUser ?? undefined)
+        : null;
+    return { sandbox, status, claudeArgv };
+  }
+
   return {
-    /** One click: git worktree + its own isolated sandbox from a branch name (new or existing). */
-    async createWorktree(projectId: string, rawBranch: unknown, rawBase?: unknown): Promise<Result<Worktree, DomainError>> {
+    /**
+     * One click: a sandbox for a branch (new or existing). Mounted: a git worktree
+     * on the host, shared at /workspace. Isolated: the sandbox's own clone, no host folder.
+     */
+    async createWorktree(projectId: string, rawBranch: unknown, rawBase?: unknown, rawMode?: unknown): Promise<Result<Worktree, DomainError>> {
       const branch = typeof rawBranch === 'string' ? rawBranch.trim() : '';
       const problem = branchNameProblem(branch);
       if (problem) return err(errors.invalidArguments([{ path: 'branch', message: problem }]));
@@ -97,10 +147,14 @@ export function worktreeUseCases(deps: CoreDeps) {
       if (!project) return err(errors.projectNotFound(projectId));
       const repo = await deps.git.repoInfo(project.hostPath);
       if (!repo || repo.topLevel !== project.hostPath) return err(errors.notAGitRepository(project.hostPath));
+      const parsedMode = rawMode === undefined || rawMode === null ? null : WorkspaceMode.safeParse(rawMode);
+      if (parsedMode && !parsedMode.success) return err(errors.invalidArguments([{ path: 'mode', message: 'must be mounted or isolated' }]));
+      const mode = parsedMode?.data ?? project.defaultMode;
       const existing = await deps.worktrees.listByProject(projectId);
       const clash = existing.find((w) => w.branch === branch);
       if (clash) return err(errors.invalidArguments([{ path: 'branch', message: `a worktree for ${branch} already exists` }]));
-      const checkedOut = (await deps.git.worktreeList(project.hostPath)).find((w) => w.branch === branch);
+      // Git allows a branch in one host folder only; an isolated clone is not a host folder.
+      const checkedOut = mode === 'mounted' && (await deps.git.worktreeList(project.hostPath)).find((w) => w.branch === branch);
       if (checkedOut) {
         return err(errors.invalidArguments([{ path: 'branch', message: `${branch} is already checked out in ${checkedOut.path}` }]));
       }
@@ -132,8 +186,9 @@ export function worktreeUseCases(deps: CoreDeps) {
         projectId,
         branch,
         isDefault: false,
-        hostPath: worktreeFolder(project.hostPath, branch),
-        gitCommonDir: repo.commonDir,
+        mode,
+        hostPath: mode === 'mounted' ? worktreeFolder(project.hostPath, branch) : null,
+        gitCommonDir: mode === 'mounted' ? repo.commonDir : null,
         baseBranch,
         state: 'creating',
         completedSteps: [],
@@ -195,18 +250,9 @@ export function worktreeUseCases(deps: CoreDeps) {
       if (wt.isDefault || !wt.branch) return err(errors.worktreeInUse(worktreeId, "The project's main folder is removed with the project"));
       const project = await deps.projects.get(wt.projectId);
       if (!project) return err(errors.projectNotFound(wt.projectId));
-      const repo = await deps.git.repoInfo(project.hostPath);
-      const registered = (await deps.git.worktreeList(project.hostPath)).some((w) => w.path === wt.hostPath);
-      let inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
-      let inspectionError: string | null = null;
-      // Not registered any more (half-deleted): nothing local to lose.
-      if (registered) {
-        try {
-          inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
-        } catch (e) {
-          inspectionError = e instanceof Error ? e.message : String(e);
-        }
-      }
+      const checked = await inspectForDelete(project, wt);
+      const inspection = checked.inspection ?? { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+      const inspectionError = checked.error;
       return ok({
         worktreeId,
         branch: wt.branch,
@@ -214,7 +260,11 @@ export function worktreeUseCases(deps: CoreDeps) {
         inspectionError,
         activeRuns: await activeRuns(worktreeId),
         // Nothing is lost when every commit is also on another branch or a remote.
-        suggest: { deleteBranch: !inspectionError && inspection.unpushed === 0, deleteRemoteBranch: inspection.merged && inspection.upstream !== null },
+        // An isolated worktree has no host branch to delete; its branch lives in the sandbox and on the remote.
+        suggest: {
+          deleteBranch: wt.mode === 'mounted' && !inspectionError && inspection.unpushed === 0,
+          deleteRemoteBranch: inspection.merged && inspection.upstream !== null,
+        },
       });
     },
 
@@ -233,25 +283,14 @@ export function worktreeUseCases(deps: CoreDeps) {
       }
       const project = await deps.projects.get(wt.projectId);
       if (!project) return err(errors.projectNotFound(wt.projectId));
-      const repo = await deps.git.repoInfo(project.hostPath);
-      const registered = (await deps.git.worktreeList(project.hostPath)).some((w) => w.path === wt.hostPath);
-
-      let inspection: WorktreeInspection | null = null;
-      if (registered) {
-        try {
-          inspection = await deps.git.inspect(wt.hostPath, wt.branch, repo?.defaultBranch ?? null);
-        } catch (e) {
-          if (!opts.discardChanges) {
-            const message = e instanceof Error ? e.message : String(e);
-            return err(errors.worktreeDirty(worktreeId, `a state git could not check (${message})`));
-          }
-        }
-      }
+      const { inspection, error: inspectionError, registered } = await inspectForDelete(project, wt);
+      if (inspectionError && !opts.discardChanges) return err(errors.worktreeDirty(worktreeId, `a state that could not be checked (${inspectionError})`));
       if (inspection) {
         const losing: string[] = [];
         if (inspection.uncommitted.length) losing.push(`${inspection.uncommitted.length} uncommitted change(s)`);
         if (inspection.untracked.length) losing.push(`${inspection.untracked.length} untracked file(s)`);
-        if (opts.deleteBranch && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only on this branch`);
+        if (wt.mode === 'isolated' && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only in the sandbox`);
+        else if (opts.deleteBranch && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only on this branch`);
         if (losing.length && !opts.discardChanges) return err(errors.worktreeDirty(worktreeId, losing.join(', ')));
       }
 
@@ -264,9 +303,10 @@ export function worktreeUseCases(deps: CoreDeps) {
           await deps.sandboxes.delete(sandbox.id);
         }
         step = 'git.worktree-remove';
-        if (registered) await deps.git.worktreeRemove(project.hostPath, wt.hostPath, { force: opts.discardChanges });
-        await deps.git.worktreePrune(project.hostPath);
-        if (opts.deleteBranch && (await deps.git.branchExists(project.hostPath, wt.branch))) {
+        if (registered && wt.hostPath) await deps.git.worktreeRemove(project.hostPath, wt.hostPath, { force: opts.discardChanges });
+        if (wt.mode === 'mounted') await deps.git.worktreePrune(project.hostPath);
+        else await deps.git.deleteRefs(project.hostPath, hostbridgeRefPrefix(wt.id));
+        if (wt.mode === 'mounted' && opts.deleteBranch && (await deps.git.branchExists(project.hostPath, wt.branch))) {
           step = 'git.branch-delete';
           // git's own -d asks "merged into the main folder's HEAD", which a fresh
           // branch often is not. What matters is losing commits: check that again
@@ -348,21 +388,17 @@ export function worktreeUseCases(deps: CoreDeps) {
       let best: { wt: Worktree; depth: number } | null = null;
       for (const project of await deps.projects.list()) {
         for (const wt of await deps.worktrees.listByProject(project.id)) {
-          if (real === wt.hostPath || real.startsWith(`${wt.hostPath}/`)) {
-            if (!best || wt.hostPath.length > best.depth) best = { wt, depth: wt.hostPath.length };
+          const root = wt.hostPath;
+          if (root && (real === root || real.startsWith(`${root}/`))) {
+            if (!best || root.length > best.depth) best = { wt, depth: root.length };
           }
         }
       }
       if (!best) return err(errors.worktreeNotFound(path));
       const { wt } = best;
       const project = await deps.projects.get(wt.projectId);
-      const sandbox = await deps.sandboxes.getByWorktree(wt.id);
-      const guestCwd = WORKSPACE_GUEST_PATH + real.slice(wt.hostPath.length);
-      const status = sandbox ? await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const) : null;
-      const claudeArgv =
-        sandbox && deps.terminal && wt.state === 'ready'
-          ? deps.terminal.attachArgv(sandbox.ref, guestCwd, claudeLaunchArgv(), sandbox.guestUser ?? undefined)
-          : null;
+      const guestCwd = WORKSPACE_GUEST_PATH + real.slice(best.depth);
+      const { sandbox, status, claudeArgv } = await claudeTerminal(wt, guestCwd);
       return ok({
         projectId: wt.projectId,
         projectName: project?.name ?? '',
@@ -370,6 +406,33 @@ export function worktreeUseCases(deps: CoreDeps) {
         sandboxStatus: status,
         claudeArgv,
         guestCwd,
+      });
+    },
+
+    /** The mode preselected for new worktrees of this project. */
+    async setDefaultMode(projectId: string, rawMode: unknown): Promise<Result<{ defaultMode: Worktree['mode'] }, DomainError>> {
+      const parsed = WorkspaceMode.safeParse(rawMode);
+      if (!parsed.success) return err(errors.invalidArguments([{ path: 'mode', message: 'must be mounted or isolated' }]));
+      const project = await deps.projects.get(projectId);
+      if (!project) return err(errors.projectNotFound(projectId));
+      await deps.projects.save({ ...project, defaultMode: parsed.data });
+      deps.events.publish({ type: 'ProjectConfigChanged', at: now(), projectId });
+      return ok({ defaultMode: parsed.data });
+    },
+
+    /** For editors: how to open Claude in a worktree's sandbox (isolated worktrees have no folder to look up). */
+    async worktreeTerminal(worktreeId: string): Promise<Result<WorktreeLookup, DomainError>> {
+      const wt = await deps.worktrees.get(worktreeId);
+      if (!wt) return err(errors.worktreeNotFound(worktreeId));
+      const project = await deps.projects.get(wt.projectId);
+      const { sandbox, status, claudeArgv } = await claudeTerminal(wt, WORKSPACE_GUEST_PATH);
+      return ok({
+        projectId: wt.projectId,
+        projectName: project?.name ?? '',
+        worktree: { ...wt, sandbox },
+        sandboxStatus: status,
+        claudeArgv,
+        guestCwd: WORKSPACE_GUEST_PATH,
       });
     },
 
@@ -390,7 +453,7 @@ export function worktreeUseCases(deps: CoreDeps) {
               findings.push({ kind: 'sandbox-missing', detail: `${project.name}: sandbox ${sandbox.ref.name} no longer exists; retry or delete the worktree` });
             }
           }
-          if (!wt.isDefault && wt.state === 'ready' && !gitList.some((g) => g.path === wt.hostPath)) {
+          if (wt.mode === 'mounted' && !wt.isDefault && wt.state === 'ready' && !gitList.some((g) => g.path === wt.hostPath)) {
             findings.push({ kind: 'worktree-missing', detail: `${project.name}: git no longer knows the worktree ${wt.hostPath}` });
           }
         }

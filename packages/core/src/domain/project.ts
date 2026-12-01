@@ -1,9 +1,7 @@
 import { z } from 'zod';
 import { ProjectConfig } from './project-config';
 import { StackInfo } from './stack';
-
-export const ProjectMode = z.enum(['mounted', 'isolated']);
-export type ProjectMode = z.infer<typeof ProjectMode>;
+import { WorkspaceMode } from './worktree';
 
 export const Project = z.object({
   id: z.string(),
@@ -12,7 +10,8 @@ export const Project = z.object({
   slug: z.string(),
   /** Canonical (realpath) absolute host folder. */
   hostPath: z.string(),
-  mode: ProjectMode,
+  /** Preselected mode for new worktrees; each worktree keeps its own. */
+  defaultMode: WorkspaceMode,
   stack: StackInfo,
   /** The accepted `.hostbridge/project.json`; the only configuration the daemon uses. */
   config: ProjectConfig,

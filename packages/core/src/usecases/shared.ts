@@ -1,7 +1,7 @@
 import { type DomainError, errors } from '../domain/errors';
 import type { Project } from '../domain/project';
 import type { ProjectView, WorktreeView } from '../domain/views';
-import { canTransition, type Worktree, type WorktreeState } from '../domain/worktree';
+import { baseRef, canTransition, type Worktree, type WorktreeState } from '../domain/worktree';
 import { SandboxProviderError } from '../ports/sandbox-provider';
 import type { CoreDeps } from './deps';
 import { driftOf } from './project-config';
@@ -40,7 +40,7 @@ export async function buildProjectView(deps: CoreDeps, project: Project): Promis
   const views: WorktreeView[] = await Promise.all(
     worktrees.map(async (wt) => ({ ...wt, sandbox: await deps.sandboxes.getByWorktree(wt.id) })),
   );
-  views.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.hostPath.localeCompare(b.hostPath));
+  views.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.branch ?? '').localeCompare(b.branch ?? ''));
   const disk = await deps.configStore.read(project.hostPath);
   return { ...project, worktrees: views, configDrift: driftOf(project, disk) };
 }
@@ -57,4 +57,24 @@ export function toDomainError(step: string, error: unknown): DomainError {
   if (error instanceof SandboxProviderError) return errors.sandboxStepFailed(step, error.message);
   if (error instanceof Error) return errors.sandboxStepFailed(step, error.message);
   return errors.sandboxStepFailed(step, String(error));
+}
+
+/**
+ * Where a worktree's branch starts, decided on the host for both modes:
+ * - an existing local branch is used as it is (`create: false`);
+ * - a branch only on a remote tracks it (origin first);
+ * - a new branch starts from `base` (the worktree's base branch), else from the default branch (`base` unset).
+ */
+export async function resolveBranchStart(
+  deps: CoreDeps,
+  repo: string,
+  worktree: Worktree,
+): Promise<{ create: boolean; track?: { remote: string; branch: string }; base?: string }> {
+  const branch = worktree.branch;
+  if (!branch) throw new Error('the main folder has no branch to start');
+  if (await deps.git.branchExists(repo, branch)) return { create: false };
+  if (worktree.baseBranch) return { create: true, base: baseRef(worktree.baseBranch) };
+  const remote = (await deps.git.listBranches(repo)).remote.filter((r) => r.branch === branch);
+  const track = remote.find((r) => r.remote === 'origin') ?? remote[0];
+  return track ? { create: true, track } : { create: true };
 }

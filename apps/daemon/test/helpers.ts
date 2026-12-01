@@ -1,3 +1,4 @@
+import { DirTempFiles } from '../src/adapters/system';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,9 +67,11 @@ export async function daemonDeps(
     clock: new FixedClock(),
     ids: new SequentialIds(),
     tasks,
+    tempFiles: new DirTempFiles(join(dir, 'tmp')),
     settings: {
       sandboxImage: 'ubuntu',
       isolateNetwork: true,
+      bundleMaxBytes: 50 * 1024 * 1024,
       guestAgent: '// guest',
       approvalTimeoutMs: 60_000,
       host: { os: process.platform, path: process.env.PATH ?? '/usr/bin:/bin', env: { HOME: dir } },

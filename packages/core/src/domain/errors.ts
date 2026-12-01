@@ -34,7 +34,9 @@ export type DomainError =
   | { code: 'SourceInvalid'; message: string }
   | { code: 'SourceNotFound'; message: string; sourceId: string }
   | { code: 'RequestNotFound'; message: string; requestId: string }
-  | { code: 'RequestLimit'; message: string };
+  | { code: 'RequestLimit'; message: string }
+  | { code: 'WrongMode'; message: string; worktreeId: string }
+  | { code: 'PushRejected'; message: string; reason: 'non-fast-forward' | 'other' };
 
 export type DomainErrorCode = DomainError['code'];
 
@@ -175,6 +177,8 @@ export const errors = {
     requestId,
   }),
   requestLimit: (message: string): DomainError => ({ code: 'RequestLimit', message }),
+  wrongMode: (worktreeId: string, message: string): DomainError => ({ code: 'WrongMode', message, worktreeId }),
+  pushRejected: (reason: 'non-fast-forward' | 'other', message: string): DomainError => ({ code: 'PushRejected', message, reason }),
   sourceNotFound: (sourceId: string): DomainError => ({
     code: 'SourceNotFound',
     message: `Marketplace source not found: ${sourceId}`,

@@ -6,7 +6,7 @@ describe('addProject', () => {
     const { uc, tasks, provider, events } = harness();
     const added = await uc.addProject({ name: 'Shop App', hostPath: '/Users/dev/shop' });
     if (!added.ok) throw new Error(added.error.message);
-    expect(added.value).toMatchObject({ name: 'Shop App', slug: 'shop-app', hostPath: '/Users/dev/shop', mode: 'mounted' });
+    expect(added.value).toMatchObject({ name: 'Shop App', slug: 'shop-app', hostPath: '/Users/dev/shop', defaultMode: 'mounted' });
     expect(added.value.worktrees[0]?.state).toBe('creating');
 
     await tasks.idle();

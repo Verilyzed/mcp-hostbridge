@@ -11,7 +11,7 @@ import { provisionWorktree } from './provision-worktree';
 import { buildProjectView } from './shared';
 
 /**
- * Registers a host folder as a project in mounted mode and starts provisioning
+ * Registers a host folder as a project (its main folder is always mounted) and starts provisioning
  * its sandbox in the background. Returns as soon as the project is stored;
  * the default worktree is `creating` until provisioning finishes.
  */
@@ -48,7 +48,7 @@ export function addProject(deps: CoreDeps) {
       name: input.name,
       slug,
       hostPath,
-      mode: 'mounted',
+      defaultMode: 'mounted',
       stack: detectStack(await deps.folders.listEntries(hostPath)),
       // An existing .hostbridge/project.json is not trusted until the user reviews it.
       config: emptyProjectConfig(),
@@ -61,6 +61,7 @@ export function addProject(deps: CoreDeps) {
       projectId: project.id,
       branch: null,
       isDefault: true,
+      mode: 'mounted',
       hostPath,
       gitCommonDir: null,
       baseBranch: null,

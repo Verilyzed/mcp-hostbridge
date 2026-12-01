@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { ApprovalRequest, ProjectView, Worktree, WorktreeLookup } from '@hostbridge/core';
+import type { ApprovalRequest, ProjectView, WorkspaceMode, Worktree, WorktreeLookup } from '@hostbridge/core';
 
 /** The API version this extension speaks; the daemon sends its own on every response. */
 export const EXTENSION_API_VERSION = 1;
@@ -102,8 +102,13 @@ export class HostBridgeClient {
     return (await this.#call<ProjectView[]>('GET', '/api/projects')).data;
   }
 
-  async createWorktree(projectId: string, branch: string) {
-    return (await this.#call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch })).data;
+  async createWorktree(projectId: string, branch: string, mode?: WorkspaceMode) {
+    return (await this.#call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch, ...(mode ? { mode } : {}) })).data;
+  }
+
+  /** How to open Claude in a worktree's sandbox; works for isolated worktrees, which have no folder. */
+  async terminal(worktreeId: string): Promise<WorktreeLookup> {
+    return (await this.#call<WorktreeLookup>('GET', `/api/worktrees/${worktreeId}/terminal`)).data;
   }
 
   /** Server-sent events; calls `onEvent` with the event type until aborted. */

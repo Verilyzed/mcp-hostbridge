@@ -14,6 +14,7 @@ import {
   runOutcome,
   searchTargets,
   sortWorktrees,
+  syncSummary,
   type WorktreeFacts,
 } from '../src/worktree-list';
 
@@ -22,6 +23,7 @@ const wt = (id: string, branch: string | null, patch: Partial<WorktreeView> = {}
   projectId: 'p',
   branch,
   isDefault: branch === null,
+  mode: 'mounted',
   hostPath: branch === null ? '/Users/dev/shop' : `/Users/dev/shop.worktrees/${branch.replace(/\//g, '-')}`,
   gitCommonDir: null,
   baseBranch: null,
@@ -181,5 +183,32 @@ describe('branch completion', () => {
     expect(branchMatches(branches, 'dev')).toEqual([]);
     expect(branchMatches(branches, '').map((x) => x.name)).toEqual(['feature/MEA-12-login', 'MEA-12', 'MEA-120-pay', 'release/2']);
     expect(branchMatches(branches, '', 2)).toHaveLength(2);
+  });
+});
+
+describe('isolated mode in the list', () => {
+  const list = [wt('main', null), wt('m', 'mounted-one'), wt('i', 'iso-one', { mode: 'isolated', hostPath: null })];
+  it('filters by mode, and old stored filters without modes still work', () => {
+    expect(filterWorktrees(list, { ...EMPTY_FILTER, modes: ['isolated'] }, facts()).map((w) => w.id)).toEqual(['i']);
+    expect(filterWorktrees(list, { query: '', states: [], sandbox: [] }, facts())).toHaveLength(3);
+    expect(filterWorktrees(list, { ...EMPTY_FILTER, query: 'isolated' }, facts()).map((w) => w.id)).toEqual(['i']);
+  });
+  it('jump-to keeps isolated worktrees without a folder', () => {
+    const targets = jumpTargets([{ id: 'p', name: 'shop', hostPath: '/s', worktrees: list }] as unknown as ProjectView[]);
+    expect(targets.find((t) => t.worktreeId === 'i')?.hostPath).toBeNull();
+    expect(searchTargets(targets, 'iso').map((t) => t.worktreeId)).toEqual(['i']);
+  });
+  it('isolated completion offers branches checked out on the host, but not ones with a worktree', () => {
+    const b = (name: string, checkedOut: boolean) => ({ name, local: true, remotes: [], checkedOut });
+    const branches = [b('develop', true), b('feature/a', false), b('feature/b', true)];
+    expect(branchMatches(branches, '', 50).map((x) => x.name)).toEqual(['feature/a']);
+    expect(branchMatches(branches, '', 50, { mode: 'isolated', taken: new Set(['feature/a']) }).map((x) => x.name)).toEqual(['develop', 'feature/b']);
+  });
+  it('summarises the sandbox git state', () => {
+    const git = { checkedAt: 'x', head: 'a', otherBranch: null, upstream: true, ahead: 2, behind: 1, unpushed: 2, changed: 1, untracked: 2, merged: false };
+    expect(syncSummary(git)).toEqual({ parts: ['2 commits to push', '1 new on origin', '3 uncommitted'], short: '↑2 ↓1 ±3', work: true });
+    expect(syncSummary({ ...git, upstream: false, ahead: 0, unpushed: 1, behind: 0, changed: 0, untracked: 0 }).parts).toEqual(['1 commit to push']);
+    expect(syncSummary({ ...git, ahead: 0, behind: 0, changed: 0, untracked: 0 })).toEqual({ parts: ['In sync with origin'], short: null, work: false });
+    expect(syncSummary(null).short).toBeNull();
   });
 });

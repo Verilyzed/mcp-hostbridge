@@ -1,7 +1,7 @@
 import type { ApprovalRequest, CommandRun } from '../domain/audit';
 import type { CommandRequest } from '../domain/command-request';
 import type { MarketplaceSource } from '../domain/marketplace';
-import type { GitPort, RepoInfo, WorktreeInspection } from '../ports/git';
+import type { GitPort, PushOutcome, RepoInfo, WorktreeInspection } from '../ports/git';
 import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { Project } from '../domain/project';
 import type { Sandbox } from '../domain/sandbox';
@@ -19,7 +19,7 @@ import type {
   WorktreeRepository,
 } from '../ports/repositories';
 import type { SecretStore } from '../ports/secret-store';
-import type { BackgroundTasks, Clock, IdGenerator, Timers } from '../ports/system';
+import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 /** In-memory fakes for every non-provider port. Used by tests and dev mode. */
 
@@ -322,6 +322,80 @@ export class FakeGit implements GitPort {
   async deleteRemoteBranch(_repo: string, remote: string, branch: string) {
     this.calls.push(`push ${remote} --delete ${branch}`);
     this.#fail('deleteRemote');
+  }
+
+  // --- isolated worktrees ---
+  identityValue = { name: 'Dev', email: 'dev@example.com' };
+  /** Commit ids the host repository has. */
+  readonly commits = new Set<string>();
+  /** What `fetchBundle` returns (the commit the sandbox sent). */
+  bundleHead = 'b'.repeat(40);
+  pushOutcome: PushOutcome | null = null;
+  fetchFails: string | null = null;
+  /** sha per remote-tracking ref; defaults to one made from the ref name. */
+  readonly refShas = new Map<string, string>();
+  readonly hiddenRefs = new Map<string, string>();
+
+  async identity(_repo: string) {
+    return { ...this.identityValue };
+  }
+  async fetchRemote(_repo: string, remote: string) {
+    this.calls.push(`fetch ${remote}`);
+    if (this.fetchFails) throw new Error(this.fetchFails);
+  }
+  async listRefs(_repo: string, prefix: string) {
+    if (prefix === 'refs/remotes/') {
+      return this.remoteBranches.map((b) => {
+        const ref = `refs/remotes/${b.remote}/${b.branch}`;
+        return { ref, sha: this.refShas.get(ref) ?? fakeSha(ref) };
+      });
+    }
+    return [...this.hiddenRefs].filter(([ref]) => ref.startsWith(prefix)).map(([ref, sha]) => ({ ref, sha }));
+  }
+  async knownCommits(_repo: string, shas: readonly string[]) {
+    const known = new Set([...this.commits, ...(await this.listRefs('', 'refs/remotes/')).map((r) => r.sha)]);
+    return shas.filter((s) => known.has(s));
+  }
+  async createBundle(_repo: string, _file: string, refs: readonly string[], exclude: readonly string[]) {
+    this.calls.push(`bundle ${refs.length} ref(s) without ${exclude.length}`);
+    return refs.length > 0;
+  }
+  async fetchBundle(_repo: string, _file: string, from: string, to: string) {
+    this.calls.push(`fetch-bundle ${from} -> ${to}`);
+    this.hiddenRefs.set(to, this.bundleHead);
+    this.commits.add(this.bundleHead);
+    return this.bundleHead;
+  }
+  async pushRef(_repo: string, remote: string, from: string, branch: string): Promise<PushOutcome> {
+    this.calls.push(`push ${remote} ${from.slice(0, 7)}:${branch}`);
+    const outcome = this.pushOutcome ?? { ok: true as const, sha: from };
+    if (outcome.ok) {
+      if (!this.remoteBranches.some((b) => b.remote === remote && b.branch === branch)) this.remoteBranches.push({ remote, branch });
+      this.refShas.set(`refs/remotes/${remote}/${branch}`, outcome.sha);
+    }
+    return outcome;
+  }
+  async deleteRefs(_repo: string, prefix: string) {
+    this.calls.push(`delete-refs ${prefix}`);
+    for (const ref of [...this.hiddenRefs.keys()]) if (ref.startsWith(prefix)) this.hiddenRefs.delete(ref);
+  }
+}
+
+/** A stable, valid-looking commit id for a name. */
+export function fakeSha(name: string): string {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h.toString(16).padStart(8, '0').repeat(5);
+}
+
+/** Temp files that are only names (the fakes never write them). */
+export class FakeTempFiles implements TempFiles {
+  #n = 0;
+  readonly open = new Set<string>();
+  async create(label: string) {
+    const path = `/tmp/hb-test-${label}-${++this.#n}`;
+    this.open.add(path);
+    return { path, dispose: async () => void this.open.delete(path) };
   }
 }
 

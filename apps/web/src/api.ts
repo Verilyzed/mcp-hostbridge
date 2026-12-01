@@ -10,6 +10,10 @@ import type {
   CommandRun,
   ConfigReview,
   DeletePreview,
+  FetchResult,
+  PushResult,
+  SandboxGit,
+  WorkspaceMode,
   MarketEntry,
   MarketplaceSource,
   PaletteUpdate,
@@ -97,8 +101,13 @@ export const api = {
   retry: (worktreeId: string) => call<Worktree>('POST', `/api/worktrees/${worktreeId}/retry`),
   verify: (worktreeId: string) => call<IsolationReport>('POST', `/api/worktrees/${worktreeId}/verify`),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/host/pick-folder'),
-  createWorktree: (projectId: string, branch: string, base?: BaseBranch | null) =>
-    call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, base ? { branch, base } : { branch }),
+  createWorktree: (projectId: string, branch: string, opts: { base?: BaseBranch | null; mode?: WorkspaceMode } = {}) =>
+    call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch, ...(opts.base ? { base: opts.base } : {}), ...(opts.mode ? { mode: opts.mode } : {}) }),
+  setDefaultMode: (projectId: string, mode: WorkspaceMode) => call<{ defaultMode: WorkspaceMode }>('PUT', `/api/projects/${projectId}/default-mode`, { mode }),
+  /** Isolated worktrees: the sandbox's clone and the remote. */
+  refreshGit: (worktreeId: string) => call<{ git: SandboxGit | null }>('POST', `/api/worktrees/${worktreeId}/git/refresh`),
+  fetchGit: (worktreeId: string) => call<FetchResult>('POST', `/api/worktrees/${worktreeId}/git/fetch`),
+  pushGit: (worktreeId: string) => call<PushResult>('POST', `/api/worktrees/${worktreeId}/git/push`),
   deletePreview: (worktreeId: string) => call<DeletePreview>('GET', `/api/worktrees/${worktreeId}/delete-preview`),
   deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
     call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),

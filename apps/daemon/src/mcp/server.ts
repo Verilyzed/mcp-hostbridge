@@ -12,8 +12,11 @@ export function toolError(error: DomainError): CallToolResult {
   const hints: Partial<Record<DomainError['code'], string>> = {
     CommandNotAllowed: 'Call list_commands to see what this project allows.',
     ApprovalDenied: 'Do not retry the same command unless the user asks you to.',
+    WrongMode: 'This worktree is mounted: use the git-host palette commands (list_commands) instead.',
+    SandboxNotRunning: 'Ask the user to start the sandbox in HostBridge.',
     InvalidArguments: 'Check the command input schema from list_commands (or the request_command format).',
     RequestLimit: 'Wait for the user, or ask them directly in the conversation.',
+    PushRejected: 'Run git_fetch, then merge or rebase onto origin/<branch> in /workspace, and push again.',
   };
   const hint = hints[error.code];
   return text(`${error.code}: ${error.message}${hint ? `\n${hint}` : ''}`, true);
@@ -92,6 +95,24 @@ const BUILTIN_TOOLS = [
   },
 ];
 
+/** Isolated worktrees: no host commands; git with the host's credentials instead. */
+const GIT_TOOLS = [
+  {
+    name: 'git_fetch',
+    description:
+      "Update origin/* in /workspace from the remote. This sandbox has no git credentials; HostBridge fetches on the user's Mac and sends the commits in. Runs without asking. Merge or rebase yourself afterwards.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'git_push',
+    description:
+      "Push this worktree's branch (commit first) to origin with the user's credentials. Waits for the user to approve. Only this branch, never forced: if it is rejected, run git_fetch, rebase onto origin/<branch> and push again. Plain `git push` does not work here.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
+const CONFIG_TOOL = BUILTIN_TOOLS.find((t) => t.name === 'get_project_config');
+
 /** One MCP server per connection; `ctx` comes from the channel, never from the agent. */
 export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
   const server = new Server(
@@ -99,13 +120,14 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
     {
       capabilities: { tools: { listChanged: true } },
       instructions:
-        'HostBridge runs a fixed set of approved commands on the host machine for this project. Use list_commands first. Never try to reach the host any other way.',
+        'HostBridge connects this sandbox to the host. Mounted worktrees: a fixed set of approved host commands (list_commands). Isolated worktrees: git_fetch and git_push instead. get_project_config says which applies. Never try to reach the host any other way.',
     },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const commands = await uc.listAgentCommands(ctx);
     const config = await uc.agentProjectConfig(ctx);
+    if (config.ok && config.value.mode === 'isolated') return { tools: [...GIT_TOOLS, ...(CONFIG_TOOL ? [CONFIG_TOOL] : [])] };
+    const commands = await uc.listAgentCommands(ctx);
     const perCommand =
       config.ok && config.value.commandTools
         ? commands.map((c) => ({
@@ -157,6 +179,14 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
         if (!r.ok) return toolError(r.error);
         const { result, ...about } = r.value;
         return text({ ...about, ...result }, result.exitCode !== 0);
+      }
+      case 'git_fetch': {
+        const r = await uc.agentGitFetch(ctx);
+        return r.ok ? text(r.value) : toolError(r.error);
+      }
+      case 'git_push': {
+        const r = await uc.agentGitPush(ctx);
+        return r.ok ? text(r.value) : toolError(r.error);
       }
       case 'get_project_config': {
         const r = await uc.agentProjectConfig(ctx);

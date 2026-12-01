@@ -18,6 +18,7 @@ import {
   BaseBranch,
   ProvisionStep,
   type Sandbox,
+  SandboxGit,
   type SandboxRepository,
   type Worktree,
   type WorktreeRepository,
@@ -59,6 +60,7 @@ export class SqliteProjects implements ProjectRepository {
 type WorktreeRow = typeof worktrees.$inferSelect;
 const toWorktree = (row: WorktreeRow): Worktree => ({
   ...row,
+  hostPath: row.hostPath === '' ? null : row.hostPath,
   baseBranch: BaseBranch.nullable().catch(null).parse(row.baseBranch ?? null),
   completedSteps: ProvisionStep.array().catch([]).parse(row.completedSteps),
 });
@@ -76,7 +78,8 @@ export class SqliteWorktrees implements WorktreeRepository {
     return row ? toWorktree(row) : null;
   }
   async save(worktree: Worktree) {
-    await this.db.insert(worktrees).values(worktree).onConflictDoUpdate({ target: worktrees.id, set: worktree });
+    const row = { ...worktree, hostPath: worktree.hostPath ?? '' };
+    await this.db.insert(worktrees).values(row).onConflictDoUpdate({ target: worktrees.id, set: row });
   }
   async delete(id: string) {
     await this.db.delete(worktrees).where(eq(worktrees.id, id));
@@ -91,6 +94,7 @@ const toSandbox = (row: SandboxRow): Sandbox => ({
   guestPath: row.guestPath,
   guestUser: row.guestUser,
   isolation: row.isolation == null ? null : IsolationReport.nullable().catch(null).parse(row.isolation),
+  git: row.git == null ? null : SandboxGit.nullable().catch(null).parse(row.git),
   createdAt: row.createdAt,
 });
 
@@ -110,6 +114,7 @@ export class SqliteSandboxes implements SandboxRepository {
       guestPath: sandbox.guestPath,
       guestUser: sandbox.guestUser,
       isolation: sandbox.isolation,
+      git: sandbox.git,
       createdAt: sandbox.createdAt,
     };
     await this.db.insert(sandboxes).values(row).onConflictDoUpdate({ target: sandboxes.id, set: row });

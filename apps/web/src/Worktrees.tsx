@@ -1,4 +1,13 @@
-import { type BaseBranch, type BranchSuggestion, branchNameProblem, type ProjectView, type WorktreeView } from '@hostbridge/core';
+import {
+  type BaseBranch,
+  type BranchSuggestion,
+  branchNameProblem,
+  type ProjectView,
+  type ProvisionStep,
+  provisionSteps,
+  type WorkspaceMode,
+  type WorktreeView,
+} from '@hostbridge/core';
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
@@ -9,6 +18,7 @@ import {
   EMPTY_FILTER,
   filterWorktrees,
   foldedByDefault,
+  isFiltering,
   isFolded,
   type ListFilter,
   type SandboxFilter,
@@ -16,6 +26,7 @@ import {
   type StateFilter,
   type StoredFold,
   sortWorktrees,
+  syncSummary,
   type WorktreeFacts,
 } from './worktree-list';
 
@@ -29,6 +40,44 @@ export const claudeCommand = (w: WorktreeView) =>
   w.sandbox ? `orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} hostbridge-claude` : null;
 
 const nowIso = () => new Date().toISOString();
+
+const MODES: Record<WorkspaceMode, { label: string; title: string; hint: string }> = {
+  mounted: {
+    label: 'Mounted',
+    title: 'Mounted: a folder on this Mac is shared with the sandbox at /workspace. Host commands are available.',
+    hint: 'A git worktree folder on this Mac, shared with the sandbox. Host commands available.',
+  },
+  isolated: {
+    label: 'Isolated',
+    title: 'Isolated: the sandbox keeps its own clone; nothing on this Mac is shared. Fetch and push go through HostBridge.',
+    hint: 'The sandbox keeps its own clone; nothing on this Mac is shared. No host commands; fetch and push go through HostBridge.',
+  },
+};
+
+/** Folder (mounted: shared with this Mac) or padlock (isolated: nothing shared). */
+function ModeIcon({ mode }: { mode: WorkspaceMode }) {
+  return (
+    <svg className="mode-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+      {mode === 'mounted' ? (
+        <path d="M1.75 3.5h4l1.5 1.5h7v7.5H1.75z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+      ) : (
+        <>
+          <rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+export function ModeBadge({ mode }: { mode: WorkspaceMode }) {
+  return (
+    <span className={`mode-badge mode-${mode}`} title={MODES[mode].title}>
+      <ModeIcon mode={mode} />
+      {MODES[mode].label}
+    </span>
+  );
+}
 
 /** The worktree list: search, filters, sort, folding, and creating new ones. */
 export function WorktreesSection({ project: p, focusId }: { project: ProjectView; focusId: string | null }) {
@@ -45,7 +94,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   const search = useRef<HTMLInputElement>(null);
 
   const create = useMutation({
-    mutationFn: ({ branch }: NewWorktreeInput) => api.createWorktree(p.id, branch),
+    mutationFn: ({ branch, mode }: NewWorktreeInput) => api.createWorktree(p.id, branch, { mode }),
     onSuccess: (wt) => {
       setFocus(wt.id);
       setFilter((f) => ({ ...f, query: '' }));
@@ -84,7 +133,8 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
 
   const defaultFolded = foldedByDefault(p.worktrees);
   const shown = sortWorktrees(filterWorktrees(p.worktrees, filter, factsOf), sort, factsOf);
-  const filtering = filter.query.trim() !== '' || filter.states.length > 0 || filter.sandbox.length > 0;
+  const filtering = isFiltering(filter);
+  const hasIsolated = p.worktrees.some((w) => w.mode === 'isolated');
   const setFold = (id: string, folded: boolean) => setFolds((f) => ({ ...f, [id]: { folded, at: nowIso() } }));
   const foldAll = (folded: boolean) =>
     setFolds((f) => {
@@ -95,9 +145,9 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
       return next;
     });
   const used = (id: string) => setLastUsed((m) => ({ ...m, [id]: nowIso() }));
-  const toggle = <K extends 'states' | 'sandbox'>(key: K, value: ListFilter[K][number]) =>
+  const toggle = <K extends 'states' | 'sandbox' | 'modes'>(key: K, value: NonNullable<ListFilter[K]>[number]) =>
     setFilter((f) => {
-      const list = f[key] as string[];
+      const list = (f[key] ?? []) as string[];
       return { ...f, [key]: list.includes(value) ? list.filter((x) => x !== value) : [...list, value] };
     });
   const query = filter.query.trim();
@@ -152,6 +202,24 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
                 {sandboxLabel[s]}
               </button>
             ))}
+            {(hasIsolated || (filter.modes?.length ?? 0) > 0) && (
+              <>
+                <span className="divider" aria-hidden="true" />
+                {(['mounted', 'isolated'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`filter-chip mode-chip mode-${m}`}
+                    aria-pressed={filter.modes?.includes(m) ?? false}
+                    title={MODES[m].title}
+                    onClick={() => toggle('modes', m)}
+                  >
+                    <ModeIcon mode={m} />
+                    {MODES[m].label}
+                  </button>
+                ))}
+              </>
+            )}
           </div>
           <span className="row">
             <select id={`worktree-sort-${p.id}`} aria-label="Sort worktrees" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
@@ -181,8 +249,8 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
         <div className="empty row wrap-row">
           <span>No worktree matches.</span>
           {canCreateFromQuery && (
-            <button type="button" className="primary" disabled={create.isPending} onClick={() => create.mutate({ branch: query })}>
-              Create worktree for “{query}”
+            <button type="button" className="primary" disabled={create.isPending} onClick={() => create.mutate({ branch: query, mode: p.defaultMode })}>
+              Create {p.defaultMode === 'isolated' ? 'isolated ' : ''}worktree for “{query}”
             </button>
           )}
         </div>
@@ -218,6 +286,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
 
 interface NewWorktreeInput {
   branch: string;
+  mode: WorkspaceMode;
 }
 
 const baseLabel = (b: BaseBranch) => (b.remote ? `${b.remote}/${b.branch}` : b.branch);
@@ -257,10 +326,15 @@ function NewWorktree({
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [wanted, setWanted] = useState(false);
+  const [mode, setMode] = useState<WorkspaceMode>(p.defaultMode);
+  useEffect(() => setMode(p.defaultMode), [p.defaultMode]);
+  const qc = useQueryClient();
+  const makeDefault = useMutation({ mutationFn: (m: WorkspaceMode) => api.setDefaultMode(p.id, m), onSettled: () => qc.invalidateQueries() });
   const overview = useQuery({ queryKey: ['branches', p.id], queryFn: () => api.branches(p.id), enabled: wanted, staleTime: 30_000 });
   const branches = overview.data?.branches ?? [];
   const name = branch.trim();
-  const matches = branchMatches(branches, branch);
+  const taken = new Set(p.worktrees.flatMap((w) => (w.branch ? [w.branch] : [])));
+  const matches = branchMatches(branches, branch, 50, { mode, taken });
   const showList = open && matches.length > 0;
   const existing = name ? p.worktrees.find((w) => w.branch === name) : undefined;
   const known = name ? branches.find((b) => b.name === name) : undefined;
@@ -275,9 +349,10 @@ function NewWorktree({
   };
   const submit = () => {
     if (!name || existing || problem) return;
-    create.mutate({ branch: name }, { onSuccess: () => setBranch('') });
+    create.mutate({ branch: name, mode }, { onSuccess: () => setBranch('') });
   };
 
+  const modeName = `new-mode-${p.id}`;
   return (
     <div className="new-worktree">
       <form
@@ -287,6 +362,15 @@ function NewWorktree({
           submit();
         }}
       >
+        <fieldset className="segmented" aria-label="Mode for the new worktree">
+          {(['mounted', 'isolated'] as const).map((m) => (
+            <label key={m} className={`seg mode-${m}`} title={MODES[m].title}>
+              <input type="radio" name={modeName} value={m} checked={mode === m} onChange={() => setMode(m)} />
+              <ModeIcon mode={m} />
+              {MODES[m].label}
+            </label>
+          ))}
+        </fieldset>
         <div className="combo">
           <input
             id="new-branch"
@@ -368,27 +452,44 @@ function NewWorktree({
             Show its worktree
           </button>
         ) : (
-          <button type="submit" className="primary" disabled={!name || !!problem || create.isPending}>
-            {create.isPending ? 'Creating…' : 'New worktree + sandbox'}
+          <button type="submit" className="primary" disabled={!name || !!problem || create.isPending || (mode === 'mounted' && !!known?.checkedOut)}>
+            {create.isPending ? 'Creating…' : mode === 'isolated' ? 'New isolated sandbox' : 'New worktree + sandbox'}
           </button>
         )}
       </form>
       <p className="muted small" aria-live="polite">
-        {!name
-          ? ''
-          : existing
-            ? `${name} already has a worktree.`
-            : problem
-              ? <span className="error">{problem}</span>
-              : known?.checkedOut
-                ? `${name} is checked out in another folder (often the main folder); git allows a branch there only once.`
-                : known?.local
-                  ? `Uses the existing branch ${name}.`
-                  : known
-                    ? `Uses ${known.remotes[0]}/${name} and tracks it.`
-                    : overview.data
-                      ? `New branch ${name}, based on ${base ? baseLabel(base) : (overview.data.defaultBranch ?? 'the default branch')}.`
-                      : `New branch ${name}.`}
+        {!name ? null : existing ? (
+          `${name} already has a worktree.`
+        ) : problem ? (
+          <span className="error">{problem}</span>
+        ) : mode === 'mounted' && known?.checkedOut ? (
+          <>
+            {name} is checked out in another folder (often the main folder); git allows a branch there only once.{' '}
+            <button type="button" className="link" onClick={() => setMode('isolated')}>
+              Use an isolated sandbox
+            </button>{' '}
+            (its clone is not a folder on this Mac).
+          </>
+        ) : known?.local ? (
+          mode === 'isolated' ? `Copies the branch ${name} into the sandbox.` : `Uses the existing branch ${name}.`
+        ) : known ? (
+          `Uses ${known.remotes[0]}/${name} and tracks it.`
+        ) : overview.data ? (
+          `New branch ${name}, based on ${base ? baseLabel(base) : (overview.data.defaultBranch ?? 'the default branch')}.`
+        ) : (
+          `New branch ${name}.`
+        )}
+      </p>
+      <p className={`muted small mode-hint mode-${mode}`}>
+        <ModeIcon mode={mode} /> {MODES[mode].hint}
+        {mode !== p.defaultMode && (
+          <>
+            {' '}
+            <button type="button" className="link" disabled={makeDefault.isPending} onClick={() => makeDefault.mutate(mode)}>
+              Make {MODES[mode].label.toLowerCase()} the default
+            </button>
+          </>
+        )}
       </p>
     </div>
   );
@@ -425,10 +526,14 @@ function WorktreeCard({
   const claude = claudeCommand(w);
   const ready = w.state === 'ready';
   const bodyId = `worktree-body-${w.id}`;
+  const sync = w.mode === 'isolated' ? syncSummary(w.sandbox?.git) : { parts: [], short: null, work: false };
   const sandboxState = facts.running ? 'running' : channel?.state === 'retrying' ? 'link retrying' : channel?.state === 'connecting' ? 'connecting' : 'stopped';
 
   return (
-    <article ref={ref} className={`worktree panel${folded ? ' folded' : ''}${focused ? ' focused' : ''}${w.state === 'failed' ? ' attention' : ''}`}>
+    <article
+      ref={ref}
+      className={`worktree panel mode-${w.mode}${folded ? ' folded' : ''}${focused ? ' focused' : ''}${w.state === 'failed' ? ' attention' : ''}`}
+    >
       <div className="worktree-row">
         <button type="button" className="fold-toggle" aria-expanded={!folded} aria-controls={bodyId} onClick={() => onFold(!folded)}>
           <span className="caret" aria-hidden="true">
@@ -439,6 +544,7 @@ function WorktreeCard({
           </span>
         </button>
         <span className="row wrap-row worktree-chips">
+          <ModeBadge mode={w.mode} />
           <Chip tone={stateTone[w.state]}>{w.state}</Chip>
           {ready && (
             <Chip tone={facts.running ? 'ok' : channel?.state === 'retrying' ? 'bad' : 'muted'} title={channel?.lastError ?? undefined}>
@@ -450,11 +556,18 @@ function WorktreeCard({
               {facts.pending} waiting
             </Chip>
           )}
+          {sync.short && (
+            <span className="sync-chip" title={`Git in the sandbox: ${sync.parts.join(', ')}`}>
+              {sync.short}
+            </span>
+          )}
         </span>
         <span className="row quick">
-          <a className="button secondary small" href={vscodeLink(w.hostPath)} onClick={onUse}>
-            VS Code
-          </a>
+          {w.hostPath && (
+            <a className="button secondary small" href={vscodeLink(w.hostPath)} onClick={onUse}>
+              VS Code
+            </a>
+          )}
           {ready && claude && (
             <button
               type="button"
@@ -486,9 +599,17 @@ function WorktreeCard({
                   {copied === w.branch ? 'Copied' : 'Copy branch name'}
                 </button>
               )}
-              <button type="button" className="ghost small" onClick={() => copy(w.hostPath)}>
-                {copied === w.hostPath ? 'Copied' : 'Copy folder path'}
-              </button>
+              {w.hostPath ? (
+                <button type="button" className="ghost small" onClick={() => copy(w.hostPath ?? '')}>
+                  {copied === w.hostPath ? 'Copied' : 'Copy folder path'}
+                </button>
+              ) : (
+                w.sandbox && (
+                  <button type="button" className="ghost small" onClick={() => copy(w.sandbox?.ref.name ?? '')}>
+                    {copied === w.sandbox.ref.name ? 'Copied' : 'Copy sandbox name'}
+                  </button>
+                )
+              )}
             </div>
           </details>
         </span>
@@ -496,27 +617,29 @@ function WorktreeCard({
       <ErrorText error={start.error ?? stop.error} />
       {!folded && (
         <div id={bodyId} className="worktree-body">
-          <WorktreeBody worktree={w} channel={channel} />
+          <WorktreeBody worktree={w} channel={channel} running={facts.running} />
         </div>
       )}
     </article>
   );
 }
 
-function WorktreeBody({ worktree: w, channel }: { worktree: WorktreeView; channel: ChannelStatus | undefined }) {
+const STEP_LABEL: Record<ProvisionStep, string> = {
+  'git.worktree': 'git worktree add',
+  'sandbox.create': 'Create sandbox',
+  'sandbox.start': 'Start',
+  'sandbox.verify': 'Prove isolation',
+  'sandbox.bootstrap': 'Install Claude Code',
+  'workspace.seed': 'Copy the repository in',
+};
+
+function WorktreeBody({ worktree: w, channel, running }: { worktree: WorktreeView; channel: ChannelStatus | undefined; running: boolean }) {
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries();
   const retry = useMutation({ mutationFn: () => api.retry(w.id), onSettled: refresh });
   const verify = useMutation({ mutationFn: () => api.verify(w.id), onSettled: refresh });
   const report = w.sandbox?.isolation;
-  const steps = [...(w.isDefault ? [] : (['git.worktree'] as const)), 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap'] as const;
-  const stepLabel = {
-    'git.worktree': 'git worktree add',
-    'sandbox.create': 'Create sandbox',
-    'sandbox.start': 'Start',
-    'sandbox.verify': 'Prove isolation',
-    'sandbox.bootstrap': 'Install Claude Code',
-  };
+  const steps = provisionSteps(w);
   const claude = claudeCommand(w);
   return (
     <>
@@ -527,7 +650,7 @@ function WorktreeBody({ worktree: w, channel }: { worktree: WorktreeView; channe
             const current = !done && steps.find((x) => !w.completedSteps.includes(x)) === s;
             return (
               <li key={s} className={done ? 'done' : current ? (w.state === 'failed' ? 'failed' : 'current') : ''}>
-                {stepLabel[s]}
+                {STEP_LABEL[s]}
               </li>
             );
           })}
@@ -537,17 +660,28 @@ function WorktreeBody({ worktree: w, channel }: { worktree: WorktreeView; channe
       {channel?.state === 'retrying' && channel.lastError && <p className="muted small">Agent link: {channel.lastError}</p>}
 
       <dl className="facts">
-        <dt>Folder</dt>
-        <dd>
-          <code className="path">{w.hostPath}</code>
-        </dd>
+        {w.hostPath ? (
+          <>
+            <dt>Folder</dt>
+            <dd>
+              <code className="path">{w.hostPath}</code>
+            </dd>
+          </>
+        ) : (
+          <>
+            <dt>Code</dt>
+            <dd>The sandbox's own clone; no folder on this Mac</dd>
+            <dt>Host commands</dt>
+            <dd>Off: an isolated sandbox runs its own code</dd>
+          </>
+        )}
         {w.sandbox && (
           <>
             <dt>Machine</dt>
             <dd>
               <code>{w.sandbox.ref.name}</code>
             </dd>
-            <dt>Folder in sandbox</dt>
+            <dt>{w.mode === 'isolated' ? 'Clone in sandbox' : 'Folder in sandbox'}</dt>
             <dd>
               <code>{w.sandbox.guestPath}</code>
             </dd>
@@ -571,6 +705,8 @@ function WorktreeBody({ worktree: w, channel }: { worktree: WorktreeView; channe
           </>
         )}
       </dl>
+
+      {w.mode === 'isolated' && w.state === 'ready' && <SyncPanel worktree={w} running={running} />}
 
       {report && (
         <details open={!report.ok}>
@@ -607,6 +743,66 @@ function WorktreeBody({ worktree: w, channel }: { worktree: WorktreeView; channe
   );
 }
 
+/** Isolated worktrees: the clone's state, and fetch / push through this Mac. */
+function SyncPanel({ worktree: w, running }: { worktree: WorktreeView; running: boolean }) {
+  const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries();
+  const check = useMutation({ mutationFn: () => api.refreshGit(w.id), onSettled: refresh });
+  const fetchIn = useMutation({ mutationFn: () => api.fetchGit(w.id), onSettled: refresh });
+  const push = useMutation({ mutationFn: () => api.pushGit(w.id), onSettled: refresh });
+  const git = w.sandbox?.git;
+  const sync = syncSummary(git);
+  const busy = check.isPending || fetchIn.isPending || push.isPending;
+  // Opening the card shows fresh numbers (at most once a minute).
+  const stale = !git || Date.now() - Date.parse(git.checkedAt) > 60_000;
+  const { mutate: recheck } = check;
+  useEffect(() => {
+    if (running && stale) recheck();
+  }, [running, stale, recheck]);
+  const toPush = git ? (git.upstream ? git.ahead : git.unpushed) : 0;
+  return (
+    <section className="sync" aria-label="Git in the sandbox">
+      <div className="row wrap-row sync-head">
+        <strong>Git</strong>
+        <span>{git ? sync.parts.join(' · ') : running ? 'Checking…' : 'Start the sandbox to see its git state'}</span>
+        {git && <span className="muted small">checked {time(git.checkedAt)}</span>}
+      </div>
+      {git?.otherBranch && (
+        <p className="muted small">
+          The sandbox has <code>{git.otherBranch}</code> checked out, not <code>{w.branch}</code>. Push sends <code>{w.branch}</code>.
+        </p>
+      )}
+      <div className="row wrap-row">
+        <button type="button" className="secondary" disabled={!running || busy} onClick={() => fetchIn.mutate()}>
+          {fetchIn.isPending ? 'Fetching…' : 'Fetch'}
+        </button>
+        <button type="button" className={toPush ? 'primary' : 'secondary'} disabled={!running || busy || !git?.head} onClick={() => push.mutate()}>
+          {push.isPending ? 'Pushing…' : `Push ${w.branch}`}
+        </button>
+        <button type="button" className="ghost small" disabled={!running || busy} onClick={() => check.mutate()}>
+          Refresh
+        </button>
+      </div>
+      {fetchIn.data && (
+        <p className="muted small" aria-live="polite">
+          {fetchIn.data.updatedRefs ? `Sent ${fetchIn.data.updatedRefs} updated branch(es) from origin into the sandbox.` : 'The sandbox was already up to date.'}
+          {fetchIn.data.warning && <span className="error"> {fetchIn.data.warning}</span>}
+        </p>
+      )}
+      {push.data && (
+        <p className="ok-text small" aria-live="polite">
+          Pushed <code>{push.data.sha.slice(0, 10)}</code> to origin/{push.data.branch}.
+        </p>
+      )}
+      <ErrorText error={check.error ?? fetchIn.error ?? push.error} />
+      <p className="muted small">
+        Fetch and push run on this Mac with your git credentials; the sandbox has none. Push sends only <code>{w.branch}</code>, never forced. The agent can do the same
+        with its <code>git_fetch</code> and <code>git_push</code> tools; its pushes wait for your approval.
+      </p>
+    </section>
+  );
+}
+
 function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -618,6 +814,9 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
     discardChanges: false,
   };
   const del = useMutation({ mutationFn: () => api.deleteWorktree(w.id, opts), onSettled: () => qc.invalidateQueries() });
+  const isolated = w.mode === 'isolated';
+  const start = useMutation({ mutationFn: () => api.startSandbox(w.id), onSettled: () => qc.invalidateQueries() });
+  const push = useMutation({ mutationFn: () => api.pushGit(w.id), onSettled: () => qc.invalidateQueries() });
   if (!open) {
     return (
       <div>
@@ -629,32 +828,67 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
   }
   const i = preview.data?.inspection;
   const inspectionError = preview.data?.inspectionError ?? null;
-  const losesWork = !!inspectionError || (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || (opts.deleteBranch && i.unpushed > 0)));
+  // In an isolated sandbox, unpushed commits are lost with it; on the host only when the branch goes too.
+  const losesWork =
+    !!inspectionError || (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || ((isolated || opts.deleteBranch) && i.unpushed > 0)));
+  const where = isolated ? ' in the sandbox' : '';
   return (
     <div className="preview">
-      <h3>Delete {w.branch}?</h3>
-      {preview.isLoading && <p className="muted">Checking the worktree…</p>}
+      <h3>{isolated ? `Delete the isolated sandbox for ${w.branch}?` : `Delete ${w.branch}?`}</h3>
+      {preview.isLoading && <p className="muted">{isolated ? 'Checking the sandbox…' : 'Checking the worktree…'}</p>}
       {preview.data && i && (
         <>
           {inspectionError ? (
             <p className="error">
-              Git could not check this worktree, so it is unknown what deleting would lose: <code>{inspectionError}</code>
+              {isolated ? 'The sandbox could not be checked' : 'Git could not check this worktree'}, so it is unknown what deleting would lose: <code>{inspectionError}</code>
+              {isolated && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    className="secondary small"
+                    disabled={start.isPending}
+                    onClick={() => start.mutate(undefined, { onSuccess: () => void preview.refetch() })}
+                  >
+                    {start.isPending ? 'Starting…' : 'Start it and check'}
+                  </button>
+                </>
+              )}
             </p>
           ) : (
             <ul className="checks">
               <li className={i.uncommitted.length ? 'bad' : 'ok'}>
                 <span aria-hidden="true">{i.uncommitted.length ? '✗' : '✓'}</span>{' '}
-                {i.uncommitted.length ? `${i.uncommitted.length} uncommitted change(s)` : 'No uncommitted changes'}
+                {i.uncommitted.length ? `${i.uncommitted.length} uncommitted change(s)${where}` : `No uncommitted changes${where}`}
                 <FileList files={i.uncommitted} />
               </li>
               <li className={i.untracked.length ? 'bad' : 'ok'}>
                 <span aria-hidden="true">{i.untracked.length ? '✗' : '✓'}</span>{' '}
-                {i.untracked.length ? `${i.untracked.length} untracked file(s)` : 'No untracked files'}
+                {i.untracked.length ? `${i.untracked.length} untracked file(s)${where}` : `No untracked files${where}`}
                 <FileList files={i.untracked} />
               </li>
               <li className={i.unpushed ? 'bad' : 'ok'}>
                 <span aria-hidden="true">{i.unpushed ? '✗' : '✓'}</span>{' '}
-                {i.unpushed ? `${i.unpushed} commit(s) only on this branch` : 'Every commit is on another branch or a remote'}
+                {isolated
+                  ? i.unpushed
+                    ? `${i.unpushed} commit(s) not pushed: they exist only in the sandbox`
+                    : 'Every commit is on the remote'
+                  : i.unpushed
+                    ? `${i.unpushed} commit(s) only on this branch`
+                    : 'Every commit is on another branch or a remote'}
+                {isolated && i.unpushed > 0 && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={push.isPending}
+                      onClick={() => push.mutate(undefined, { onSuccess: () => void preview.refetch() })}
+                    >
+                      {push.isPending ? 'Pushing…' : 'Push first'}
+                    </button>
+                  </>
+                )}
               </li>
               {i.merged ? (
                 <li className="ok">
@@ -669,10 +903,12 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
             </ul>
           )}
           {preview.data.activeRuns > 0 && <p className="error">A host command from this worktree is still running or waiting.</p>}
-          <label className="toggle" htmlFor={`del-branch-${w.id}`}>
-            <input id={`del-branch-${w.id}`} type="checkbox" checked={opts.deleteBranch} onChange={(e) => setChoice({ ...opts, deleteBranch: e.target.checked })} />
-            Delete the local branch {w.branch}
-          </label>
+          {!isolated && (
+            <label className="toggle" htmlFor={`del-branch-${w.id}`}>
+              <input id={`del-branch-${w.id}`} type="checkbox" checked={opts.deleteBranch} onChange={(e) => setChoice({ ...opts, deleteBranch: e.target.checked })} />
+              Delete the local branch {w.branch}
+            </label>
+          )}
           <label className="toggle" htmlFor={`del-remote-${w.id}`}>
             <input
               id={`del-remote-${w.id}`}
@@ -689,7 +925,9 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
               {inspectionError ? 'Delete anyway (force), whatever is in it' : 'Discard the work listed above'}
             </label>
           )}
-          <p className="muted small">The sandbox is deleted. The audit log keeps this worktree's command runs.</p>
+          <p className="muted small">
+            {isolated ? 'The sandbox and its clone are deleted.' : 'The sandbox is deleted.'} The audit log keeps this worktree's runs.
+          </p>
           <div className="row">
             <button
               type="button"
@@ -697,7 +935,7 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
               disabled={del.isPending || preview.data.activeRuns > 0 || (losesWork && !opts.discardChanges)}
               onClick={() => del.mutate()}
             >
-              {del.isPending ? 'Deleting…' : 'Delete worktree and sandbox'}
+              {del.isPending ? 'Deleting…' : isolated ? 'Delete sandbox' : 'Delete worktree and sandbox'}
             </button>
             <button type="button" className="ghost" onClick={() => setOpen(false)}>
               Cancel
@@ -705,7 +943,7 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
           </div>
         </>
       )}
-      <ErrorText error={preview.error ?? del.error} />
+      <ErrorText error={preview.error ?? del.error ?? start.error ?? push.error} />
     </div>
   );
 }

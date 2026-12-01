@@ -1,10 +1,24 @@
 import { z } from 'zod';
 
+/**
+ * How the code reaches the sandbox: `mounted` shares a host folder at /workspace;
+ * `isolated` keeps its own git clone there and talks to the host only through git.
+ */
+export const WorkspaceMode = z.enum(['mounted', 'isolated']);
+export type WorkspaceMode = z.infer<typeof WorkspaceMode>;
+
 /** See "Long-running operations are state machines" in docs/design.md. */
 export const WorktreeState = z.enum(['creating', 'ready', 'failed', 'deleting']);
 export type WorktreeState = z.infer<typeof WorktreeState>;
 
-export const ProvisionStep = z.enum(['git.worktree', 'sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap']);
+export const ProvisionStep = z.enum([
+  'git.worktree',
+  'sandbox.create',
+  'sandbox.start',
+  'sandbox.verify',
+  'sandbox.bootstrap',
+  'workspace.seed',
+]);
 export type ProvisionStep = z.infer<typeof ProvisionStep>;
 
 /** A branch to start a new branch from: local (`remote` null) or remote-tracking. */
@@ -20,7 +34,10 @@ export const Worktree = z.object({
   /** null for the project's default worktree (its main folder). */
   branch: z.string().nullable(),
   isDefault: z.boolean(),
-  hostPath: z.string(),
+  /** Chosen at creation, fixed for life. The main folder is always mounted. */
+  mode: WorkspaceMode,
+  /** The host folder mounted at /workspace; null for isolated worktrees, which have none. */
+  hostPath: z.string().nullable(),
   /**
    * Branch worktrees only: the main repository's `.git` folder. Git inside the
    * worktree needs it, so it is mounted at this same path in the sandbox.

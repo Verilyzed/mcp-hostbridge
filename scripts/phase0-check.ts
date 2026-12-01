@@ -17,6 +17,7 @@ import { type CoreDeps, createUseCases, InProcessEventBus, WORKSPACE_GUEST_PATH 
 import {
   FakeConfigStore,
   FakeGit,
+  FakeTempFiles,
   FakeMarketplace,
   InMemorySecrets,
   InMemoryRequests,
@@ -77,9 +78,11 @@ const deps: CoreDeps = {
   clock: systemClock,
   ids: randomIds,
   tasks,
+  tempFiles: new FakeTempFiles(),
   settings: {
     sandboxImage: config.sandboxImage,
     isolateNetwork: config.isolateNetwork,
+    bundleMaxBytes: config.bundleMaxBytes,
     guestAgent: null, // isolation only; phase1:check covers the bootstrap
     approvalTimeoutMs: 60_000,
     host: { os: process.platform, path: config.commandPath, env: {} },

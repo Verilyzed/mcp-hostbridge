@@ -1,0 +1,173 @@
+import { describe, expect, it } from 'vitest';
+import { parseSandboxGitStatus, seedArgv } from '../src';
+import { harness } from './harness';
+
+const HEAD = 'a'.repeat(40);
+
+/** What `hb-git-status` prints in a seeded sandbox with one commit on the branch. */
+const statusOut = (head = HEAD, extra: string[] = []) =>
+  ['status=v1', 'workspace=ok', 'current=feature/iso', `head=${head}`, 'unpushed=1', 'merged=no', ...extra, 'end=v1'].join('\n');
+
+async function project(defaultMode?: 'mounted' | 'isolated') {
+  const h = harness({
+    provider: {
+      onScript: ({ name }) => (name === 'hb-git-status' ? { exitCode: 0, stdout: statusOut(), stderr: '' } : undefined),
+    },
+  });
+  h.git.addRepo('/Users/dev/shop', ['main', 'existing']);
+  const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
+  await h.tasks.idle();
+  if (!added.ok) throw new Error(added.error.message);
+  if (defaultMode) await h.uc.setDefaultMode(added.value.id, defaultMode);
+  return { ...h, projectId: added.value.id };
+}
+
+async function isolated(branch = 'feature/iso') {
+  const h = await project();
+  const created = await h.uc.createWorktree(h.projectId, branch, undefined, 'isolated');
+  if (!created.ok) throw new Error(created.error.message);
+  await h.tasks.idle();
+  return { ...h, worktreeId: created.value.id, agent: { projectId: h.projectId, worktreeId: created.value.id } };
+}
+
+describe('isolated worktrees', () => {
+  it('get a sandbox with no mounts, no host folder, and a clone seeded from a bundle', async () => {
+    const { uc, git, provider, projectId, worktreeId, tempFiles } = await isolated();
+    const view = await uc.getProject(projectId);
+    const wt = view.ok ? view.value.worktrees.find((w) => w.id === worktreeId) : undefined;
+    expect(wt).toMatchObject({ mode: 'isolated', hostPath: null, gitCommonDir: null, state: 'ready' });
+    expect(wt?.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap', 'workspace.seed']);
+    expect(git.calls.some((c) => c.startsWith('add '))).toBe(false);
+    expect(git.calls).toContain('fetch origin');
+    expect([...provider.machines.values()].find((m) => m.ref.name === wt?.sandbox?.ref.name)?.mounts).toEqual([]);
+    const scripts = provider.scripts.map((s) => `${s.name}:${s.user}`);
+    expect(scripts).toEqual(expect.arrayContaining(['hb-workspace-prepare:root', 'hb-git-seed:dev']));
+    expect(wt?.sandbox?.git).toMatchObject({ head: HEAD, unpushed: 1, upstream: false });
+    expect(tempFiles.open.size).toBe(0); // bundles are always cleaned up
+  });
+
+  it('may use a branch that is checked out in the main folder (no host folder involved)', async () => {
+    const h = await project();
+    const r = await h.uc.createWorktree(h.projectId, 'main', undefined, 'isolated');
+    expect(r.ok).toBe(true);
+    const mounted = await h.uc.createWorktree(h.projectId, 'existing');
+    expect(mounted.ok).toBe(true);
+    const clash = await h.uc.createWorktree(h.projectId, 'existing', undefined, 'isolated');
+    expect(!clash.ok && clash.error.message).toMatch(/already exists/);
+  });
+
+  it('use the project default mode unless one is given, and reject unknown modes', async () => {
+    const h = await project('isolated');
+    const r = await h.uc.createWorktree(h.projectId, 'feature/a');
+    expect(r.ok && r.value.mode).toBe('isolated');
+    const m = await h.uc.createWorktree(h.projectId, 'feature/b', undefined, 'mounted');
+    expect(m.ok && m.value.mode).toBe('mounted');
+    const bad = await h.uc.createWorktree(h.projectId, 'feature/c', undefined, 'docker');
+    expect(!bad.ok && bad.error.code).toBe('InvalidArguments');
+    expect((await h.uc.setDefaultMode(h.projectId, 'shared')).ok).toBe(false);
+  });
+
+  it('get no host commands, and the MCP config says so', async () => {
+    const { uc, agent } = await isolated();
+    expect(await uc.listAgentCommands(agent)).toEqual([]);
+    const run = await uc.runCommand(agent, 'flutter_build', {});
+    expect(!run.ok && run.error).toMatchObject({ code: 'CommandNotAllowed' });
+    const req = await uc.requestCommand(agent, { id: 'x', description: 'x', reason: 'x', exec: ['true'] });
+    expect(!req.ok && req.error.code).toBe('CommandNotAllowed');
+    const config = await uc.agentProjectConfig(agent);
+    expect(config.ok && config.value).toMatchObject({ mode: 'isolated', commandTools: false, commands: [] });
+  });
+
+  it('push only after the user approves; a denied push pushes nothing', async () => {
+    const { uc, git, agent } = await isolated();
+    const pushing = uc.agentGitPush(agent);
+    await new Promise((r) => setTimeout(r, 0));
+    const [approval] = await uc.listPendingApprovals();
+    expect(approval).toMatchObject({ commandId: 'git_push', worktreeId: agent.worktreeId });
+    await uc.decideApproval(approval?.id ?? '', false, 'not yet');
+    const r = await pushing;
+    expect(!r.ok && r.error.code).toBe('ApprovalDenied');
+    expect(git.calls.filter((c) => c.startsWith('push '))).toEqual([]);
+  });
+
+  it('push from the user brings the sandbox commits in as a hidden ref and pushes them as the same branch', async () => {
+    const { uc, git, worktreeId } = await isolated();
+    const r = await uc.pushFromSandbox(worktreeId);
+    if (!r.ok) throw new Error(r.error.message);
+    expect(git.calls).toEqual(
+      expect.arrayContaining([`fetch-bundle refs/heads/feature/iso -> refs/hostbridge/${worktreeId}/head`, `push origin ${git.bundleHead.slice(0, 7)}:feature/iso`]),
+    );
+  });
+
+  it('report a rejected push so the agent can fetch and rebase', async () => {
+    const { uc, git, agent } = await isolated();
+    git.pushOutcome = { ok: false, rejected: 'non-fast-forward', message: '! [rejected] (fetch first)' };
+    const pushing = uc.agentGitPush(agent);
+    await new Promise((r) => setTimeout(r, 0));
+    const [approval] = await uc.listPendingApprovals();
+    await uc.decideApproval(approval?.id ?? '', true, null);
+    const r = await pushing;
+    expect(!r.ok && r.error).toMatchObject({ code: 'PushRejected', reason: 'non-fast-forward' });
+  });
+
+  it('git actions are only for isolated worktrees whose sandbox runs', async () => {
+    const h = await project();
+    const mounted = await h.uc.createWorktree(h.projectId, 'feature/m');
+    await h.tasks.idle();
+    const r = await h.uc.fetchIntoSandbox(mounted.ok ? mounted.value.id : '');
+    expect(!r.ok && r.error.code).toBe('WrongMode');
+
+    const iso = await isolated();
+    await iso.uc.stopSandbox(iso.worktreeId);
+    const stopped = await iso.uc.pushFromSandbox(iso.worktreeId);
+    expect(!stopped.ok && stopped.error.code).toBe('SandboxNotRunning');
+  });
+
+  it('check the sandbox before deleting: a stopped one needs the discard tick', async () => {
+    const { uc, worktreeId, git } = await isolated();
+    const running = await uc.previewWorktreeDeletion(worktreeId);
+    expect(running.ok && running.value).toMatchObject({ inspectionError: null, inspection: { unpushed: 1 }, suggest: { deleteBranch: false } });
+
+    await uc.stopSandbox(worktreeId);
+    const stopped = await uc.previewWorktreeDeletion(worktreeId);
+    expect(stopped.ok && stopped.value.inspectionError).toMatch(/stopped/);
+    const refused = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
+    expect(!refused.ok && refused.error.code).toBe('WorktreeDirty');
+    const ok = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: true });
+    expect(ok.ok).toBe(true);
+    // No host worktree or branch was touched; only HostBridge's own refs.
+    expect(git.calls.filter((c) => /^(remove|prune|branch)/.test(c))).toEqual([]);
+    expect(git.calls).toContain(`delete-refs refs/hostbridge/${worktreeId}/`);
+  });
+});
+
+describe('in-sandbox git scripts', () => {
+  it('parse status strictly and fail closed', () => {
+    expect(parseSandboxGitStatus('')).toBeNull();
+    expect(parseSandboxGitStatus('status=v1\nworkspace=ok')).toBeNull();
+    const s = parseSandboxGitStatus(
+      statusOut(HEAD, [
+        'upstream=origin/feature/iso',
+        'ahead=2',
+        'behind=1',
+        'file= M src/a.ts',
+        'file=?? notes.txt',
+        `remote=${HEAD} refs/remotes/origin/main`,
+        'remote=zzz refs/remotes/origin/bad',
+        `remote=${HEAD} refs/remotes/origin/HEAD`,
+        `remote=${HEAD} refs/heads/sneaky`,
+        'ahead=99',
+      ]),
+    );
+    expect(s).toMatchObject({ head: HEAD, upstream: true, ahead: 2, behind: 1, uncommitted: ['M src/a.ts'], untracked: ['notes.txt'] });
+    expect(s?.remotes).toEqual([{ ref: 'refs/remotes/origin/main', sha: HEAD }]);
+    expect(parseSandboxGitStatus(statusOut('not-a-sha'))?.head).toBeNull();
+  });
+
+  it('pass every value as data', () => {
+    const argv = seedArgv('/workspace', 'feature/x', { how: 'new', ref: 'refs/remotes/origin/develop' }, { name: '$(rm -rf /)', email: 'e' });
+    expect(argv.slice(0, 2)).toEqual(['/bin/sh', '-c']);
+    expect(argv[2]).not.toContain('rm -rf');
+    expect(argv.slice(3)).toEqual(['hb-git-seed', '/workspace', 'feature/x', 'new', 'refs/remotes/origin/develop', '$(rm -rf /)', 'e']);
+  });
+});
