@@ -1,4 +1,4 @@
-import type { DomainEvent, ProjectView } from '@hostbridge/core';
+import { type DomainEvent, FEATURE_TOOL_NAMES, type ProjectView } from '@hostbridge/core';
 import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
@@ -51,7 +51,8 @@ function notifyFor(e: DomainEvent, qc: QueryClient) {
   const project = (id: string) => qc.getQueryData<ProjectView[]>(['projects'])?.find((p) => p.id === id)?.name ?? 'HostBridge';
   if (e.type === 'ApprovalRequested') {
     const a = e.approval;
-    notify(`Approval needed: ${a.commandId}`, `${project(e.projectId)} · ${a.argv.join(' ')}`, deepLink(e.projectId, a.worktreeId), a.id);
+    const what = isFeatureTool(a.commandId) ? (a.description.split('\n')[0] ?? a.commandId) : a.argv.join(' ');
+    notify(`Approval needed: ${a.commandId}`, `${project(e.projectId)} · ${what}`, deepLink(e.projectId, a.worktreeId), a.id);
   } else if (e.type === 'CommandRequested') {
     const r = e.request;
     notify(`Claude asks for a new command: ${r.proposed.id}`, `${project(e.projectId)} · ${r.reason}`, deepLink(e.projectId, r.worktreeId), r.id);
@@ -226,6 +227,8 @@ function JumpTo({ onClose }: { onClose: () => void }) {
 }
 
 /** Pending approvals are the one thing that blocks the agent, so they sit above every page. */
+const isFeatureTool = (id: string) => (FEATURE_TOOL_NAMES as readonly string[]).includes(id);
+
 function Approvals() {
   const approvals = useQuery({ queryKey: ['approvals'], queryFn: api.approvals, refetchInterval: 15_000 });
   const requests = useQuery({ queryKey: ['requests'], queryFn: api.requests, refetchInterval: 15_000 });
@@ -253,22 +256,28 @@ function ApprovalRow({ approval: a, projectName }: { approval: import('@hostbrid
     mutationFn: (approve: boolean) => api.decide(a.id, approve, reason || undefined),
     onSettled: () => qc.invalidateQueries(),
   });
+  // Host feature tools (git_push, pr_create, …) are HostBridge's own code: show what they will do, not a folder.
+  const feature = isFeatureTool(a.commandId);
+  const [summary, ...details] = a.description.split('\n\n');
   return (
     <article className="approval">
       <div className="approval-head">
         <strong>{a.commandId}</strong>
         <span className="muted">
-          {projectName} · {a.description}
+          {projectName} · {feature ? summary : a.description}
         </span>
         <span className="muted small">expires {time(a.expiresAt)}</span>
       </div>
+      {feature && details.length > 0 && <p className="approval-details">{details.join('\n\n')}</p>}
       <Argv argv={a.argv} />
-      <p className="muted small">
-        in <code>{a.cwd}</code>
-      </p>
+      {!feature && (
+        <p className="muted small">
+          in <code>{a.cwd}</code>
+        </p>
+      )}
       <div className="row wrap-row">
         <button type="button" className="primary" disabled={decide.isPending} onClick={() => decide.mutate(true)}>
-          Run it
+          {feature ? 'Allow' : 'Run it'}
         </button>
         <input
           id={`reason-${a.id}`}

@@ -39,11 +39,21 @@ Without OrbStack (for example inside a Linux VM), start the daemon with a fake p
 
 **Claude login:** under Settings, click *Sign in with Claude subscription* (or paste a token from `claude setup-token`, or an Anthropic API key) once. It is kept in the macOS Keychain, and every sandbox's `hostbridge-claude` (what *Open Claude* and the VS Code extension run) starts Claude logged in with it.
 
-**Isolated worktrees:** next to the branch field, switch *Mounted* to *Isolated* (padlock). The sandbox then gets its own clone of the repository instead of a shared folder: nothing on your Mac is visible to it, it runs no host commands, and it has no git credentials. Its card shows what is still to push; *Fetch* and *Push* (or the agent's `git_fetch` / `git_push` tools, whose pushes you approve) run on your Mac with your credentials and push only that branch, never forced. Open Claude in it with the *Claude* button or *HostBridge: Switch Worktree…* in VS Code.
+**Isolated worktrees:** next to the branch field, switch *Mounted* to *Isolated* (padlock). The sandbox then gets its own clone of the repository instead of a shared folder: nothing on your Mac is visible to it, it runs no host commands, and it has no git credentials. Its card shows what is still to push; *Fetch* and *Push* (or the agent's `git_fetch` / `git_push` tools, whose pushes you approve) run on your Mac with your credentials and push only that branch, never forced. Open Claude in it with the *Claude* button, or the whole sandbox folder with *VS Code* (over SSH; needs the *Remote - SSH* extension; HostBridge first checks that your ssh config forwards nothing into the sandbox, and the HostBridge extension asks to switch off VS Code's git credential bridge). *HostBridge: Switch Worktree…* in VS Code offers both.
+
+**Host features:** besides host commands, every sandbox can use features HostBridge itself runs on your Mac with your credentials; the sandbox never gets a token. *Git* (`git_fetch`, `git_push` of the worktree's own branch, never forced; replaces the retired `git-host` palette) and *Pull requests* on GitHub (`pr_create`, `pr_view`, `pr_checks`, `pr_comment`, using your `gh auth login`). Turn them on or off and choose which agent calls ask first under *Host features* on the project page. Isolated sandboxes get only these.
 
 **Finding things:** press `⌘K` anywhere to jump to a project or worktree (`⌘Enter` opens it in VS Code). On a project page, `/` focuses the worktree search; worktrees fold into one row each, with VS Code, Claude, start/stop and copy actions on the row. In VS Code, *HostBridge: Switch Worktree…* opens another worktree in a new window. Browser notifications are opt-in under Settings.
 
 ## "Done when" checks
+
+Phase 7, with the daemon running, `gh auth login` done, and a scratch GitHub repository you can push to (it pushes one branch, opens a draft pull request, then closes it and deletes the branch):
+
+```sh
+pnpm phase7:check --remote git@github.com:you/scratch.git
+```
+
+Then by hand: open an isolated worktree with *VS Code*, accept the prompt, check `echo $SSH_AUTH_SOCK` is empty in its terminal.
 
 Phase 6, with the daemon running and a scratch repository you can push to (it pushes one throwaway branch and deletes it):
 
@@ -137,6 +147,8 @@ All settings are environment variables read by the daemon.
 | `HB_COMMAND_PATH` | Homebrew + system paths | `PATH` for host commands (launchd gives the daemon a minimal one) |
 | `HB_APPROVAL_TIMEOUT_SEC` | `600` | How long a command waits for approval |
 | `HB_BUNDLE_MAX_MB` | `500` | Largest git bundle accepted from an isolated sandbox |
+| `HB_GITHUB_HOSTS` | `github.com` | Comma-separated hosts that count as GitHub for pull requests (add your GitHub Enterprise host) |
+| `HB_GH` | auto-detected | Path to the GitHub CLI (`gh`) |
 | `HB_LOG` | file | `stdout` logs to the terminal instead of `~/.hostbridge/logs/daemon.log` |
 
 ## Security notes
@@ -147,7 +159,7 @@ All settings are environment variables read by the daemon.
 - The agent reaches the host only through the relay the daemon starts in its sandbox. The channel itself identifies the project; there are no tokens to steal.
 - Host commands are argv templates, never shell strings. Arguments are validated against each param's enum, pattern or type; path arguments must resolve inside the project.
 - `.hostbridge/project.json` is only a proposal until you accept it, because the agent can write it.
-- The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The `git-host` palette (1.1.0) disables the same, except a repo-set credential helper: check `.git/config` before approving pushes.
+- The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The Git host feature pushes only the worktree's own branch, never forced, and refuses a repository whose `.git/config` sets credential helpers, ssh commands or URL rewrites.
 - Isolated sandboxes hold no git credentials and no SSH agent (the isolation probe checks). What they send back is a git bundle: verified, object-checked, only their own branch, fetched into hidden `refs/hostbridge/*` and never checked out on your Mac.
 - Commands that build or run project code (Xcode builds, `docker compose up`) run code the agent may have written, on your Mac. Keep those on *ask*.
 - OrbStack isolated machines share one Linux kernel; this is not a boundary against kernel exploits.

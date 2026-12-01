@@ -18,8 +18,8 @@ const BASE = [
 const DANGEROUS_LOCAL = /^(credential\.|core\.sshcommand$|core\.askpass$|core\.gitproxy$|url\.|http\.|remote\.[^.]+\.(uploadpack|receivepack|proxy|vcs)$)/i;
 const REMOTE_URL = /^(https:\/\/|ssh:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)/;
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-/** Refs HostBridge bundles for a sandbox: branches and remote-tracking branches only. */
-const SAFE_REF = /^refs\/(heads|remotes)\/[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
+/** Refs HostBridge bundles for a sandbox: branches, remote-tracking branches and tags. */
+const SAFE_REF = /^refs\/(heads|remotes|tags)\/[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 
 export class HostGit implements GitPort {
   constructor(
@@ -174,10 +174,17 @@ export class HostGit implements GitPort {
         (await this.#ok(worktreePath, ['merge-base', '--is-ancestor', ref, `refs/heads/${defaultBranch}`])) ||
         (await this.#ok(worktreePath, ['merge-base', '--is-ancestor', ref, `refs/remotes/origin/${defaultBranch}`]));
     }
-    const up = await this.#raw(worktreePath, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', ref]);
-    const [remote, remoteRef] = up.stdout.trim().split('\0');
+    const up = await this.#raw(worktreePath, ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)', ref]);
+    const [remote, remoteRef, tracking] = up.stdout.trim().split('\0');
     const upstream = remote && remoteRef?.startsWith('refs/heads/') ? { remote, branch: remoteRef.slice(11) } : null;
-    return { uncommitted, untracked, unpushed, merged, upstream };
+    const head = (await this.#raw(worktreePath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])).stdout.trim() || null;
+    let ahead = 0;
+    let behind = 0;
+    if (head && upstream && tracking?.startsWith('refs/remotes/')) {
+      const counts = await this.#raw(worktreePath, ['rev-list', '--left-right', '--count', `${ref}...${tracking}`]);
+      if (counts.exitCode === 0) [ahead = 0, behind = 0] = counts.stdout.trim().split(/\s+/).map((n) => Number.parseInt(n, 10) || 0);
+    }
+    return { uncommitted, untracked, unpushed, merged, upstream, head, ahead, behind };
   }
 
   /** Commits that exist only on this branch: deleting the branch would lose them. */
@@ -221,7 +228,11 @@ export class HostGit implements GitPort {
     return url;
   }
 
-  // --- isolated worktrees -------------------------------------------------
+  // --- the Git and pull requests host features ----------------------------
+
+  remoteUrl(repo: string, remote: string): Promise<string> {
+    return this.#safeRemote(repo, remote, 'use the remote');
+  }
 
   async identity(repo: string) {
     const get = async (key: string) => {
@@ -261,7 +272,7 @@ export class HostGit implements GitPort {
   }
 
   async createBundle(repo: string, file: string, refs: readonly string[], exclude: readonly string[]) {
-    for (const ref of refs) if (!SAFE_REF.test(ref)) throw new Error(`not a branch ref: ${ref}`);
+    for (const ref of refs) if (!SAFE_REF.test(ref) || ref.includes('..')) throw new Error(`not a branch or tag ref: ${ref}`);
     const revs = [...refs, ...exclude.filter((s) => SHA.test(s)).map((s) => `^${s}`)];
     const r = await this.#raw(repo, ['bundle', 'create', '-q', file, '--stdin'], await this.#filterOverrides(repo), {
       stdin: `${revs.join('\n')}\n`,
@@ -286,15 +297,18 @@ export class HostGit implements GitPort {
     return (await this.#git(repo, ['rev-parse', '--verify', `${to}^{commit}`])).trim();
   }
 
-  async pushRef(repo: string, remote: string, from: string, branch: string): Promise<PushOutcome> {
-    if (!SHA.test(from) && !/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(from)) throw new Error(`cannot push ${from}`);
+  async pushRef(repo: string, remote: string, from: string, branch: string, opts: { setUpstream?: boolean } = {}): Promise<PushOutcome> {
     if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.includes('..') || branch.startsWith('-')) throw new Error(`invalid branch ${branch}`);
+    const own = from === `refs/heads/${branch}`;
+    if (!SHA.test(from) && !own && !/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(from)) throw new Error(`cannot push ${from}`);
+    if (opts.setUpstream && !own) throw new Error('only a local branch pushed as itself can track its upstream');
     await this.#safeRemote(repo, remote, 'push');
     const sha = (await this.#git(repo, ['rev-parse', '--verify', `${from}^{commit}`])).trim();
     const extra = [...(await this.#filterOverrides(repo)), ...this.#remoteExtra];
-    const r = await this.#raw(repo, ['push', '--porcelain', '--no-recurse-submodules', remote, `${sha}:refs/heads/${branch}`], extra, {
-      timeoutMs: 10 * 60_000,
-    });
+    // A branch pushed as itself goes by name (so it can track); anything else by commit id.
+    const refspec = own ? `${from}:refs/heads/${branch}` : `${sha}:refs/heads/${branch}`;
+    const args = ['push', '--porcelain', '--no-recurse-submodules', ...(opts.setUpstream ? ['--set-upstream'] : []), remote, refspec];
+    const r = await this.#raw(repo, args, extra, { timeoutMs: 10 * 60_000 });
     if (r.exitCode === 0) return { ok: true, sha };
     const text = `${r.stdout}\n${r.stderr}`;
     const message = text.trim().split('\n').filter(Boolean).slice(-4).join(' ');

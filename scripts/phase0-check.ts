@@ -83,6 +83,7 @@ const deps: CoreDeps = {
     sandboxImage: config.sandboxImage,
     isolateNetwork: config.isolateNetwork,
     bundleMaxBytes: config.bundleMaxBytes,
+    githubHosts: config.githubHosts,
     guestAgent: null, // isolation only; phase1:check covers the bootstrap
     approvalTimeoutMs: 60_000,
     host: { os: process.platform, path: config.commandPath, env: {} },

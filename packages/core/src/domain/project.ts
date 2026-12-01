@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProjectConfig } from './project-config';
 import { StackInfo } from './stack';
+import { FeatureSettings } from './host-feature';
 import { WorkspaceMode } from './worktree';
 
 export const Project = z.object({
@@ -19,6 +20,8 @@ export const Project = z.object({
   configHash: z.string().nullable(),
   /** Sandboxes start Claude with the host's shared login; false = log in per VM. Local, not in project.json. */
   sharedClaudeLogin: z.boolean(),
+  /** Which host features are on and how their tools are approved. Local, not in project.json. */
+  features: FeatureSettings,
   createdAt: z.string(),
 });
 export type Project = z.infer<typeof Project>;

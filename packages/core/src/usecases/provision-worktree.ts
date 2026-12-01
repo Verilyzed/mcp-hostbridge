@@ -5,7 +5,7 @@ import type { ProvisionStep, Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
 import { runIsolationCheck } from './isolation';
-import { seedWorkspace } from './isolated-git';
+import { seedWorkspace } from '../features/git/isolated-git';
 import { resolveBranchStart, sandboxName, toDomainError, transition } from './shared';
 import { sandboxMounts } from '../sandbox/workspace';
 

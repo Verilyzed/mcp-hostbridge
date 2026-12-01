@@ -31,8 +31,9 @@ const STATUS: Record<DomainErrorCode, number> = {
   SourceNotFound: 404,
   RequestNotFound: 404,
   RequestLimit: 429,
-  WrongMode: 409,
   PushRejected: 409,
+  FeatureUnavailable: 409,
+  EditorUnavailable: 409,
 };
 
 /** The single DomainError -> HTTP mapping (RFC 9457 problem details). */

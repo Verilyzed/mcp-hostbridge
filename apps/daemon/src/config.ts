@@ -16,6 +16,10 @@ export interface DaemonConfig {
   approvalTimeoutMs: number;
   /** Largest git bundle accepted from an isolated sandbox. */
   bundleMaxBytes: number;
+  /** Hosts that count as GitHub for pull requests (GitHub Enterprise: add yours). */
+  githubHosts: string[];
+  /** The GitHub CLI. */
+  gh: string;
 }
 
 const ORBCTL_CANDIDATES = [
@@ -24,6 +28,8 @@ const ORBCTL_CANDIDATES = [
   join(homedir(), '.orbstack/bin/orbctl'),
   '/Applications/OrbStack.app/Contents/MacOS/bin/orbctl',
 ];
+
+const GH_CANDIDATES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh'];
 
 /** Everything configurable comes from HB_* environment variables. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
@@ -40,5 +46,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     commandPath: env.HB_COMMAND_PATH ?? '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
     approvalTimeoutMs: Number(env.HB_APPROVAL_TIMEOUT_SEC ?? 600) * 1000,
     bundleMaxBytes: Number(env.HB_BUNDLE_MAX_MB ?? 500) * 1024 * 1024,
+    githubHosts: (env.HB_GITHUB_HOSTS ?? 'github.com').split(',').map((h) => h.trim()).filter(Boolean),
+    gh: env.HB_GH ?? GH_CANDIDATES.find((p) => existsSync(p)) ?? 'gh',
   };
 }

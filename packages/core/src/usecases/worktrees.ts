@@ -8,7 +8,8 @@ import { BaseBranch, branchNameProblem, branchSlug, WorkspaceMode, type Worktree
 import type { BranchList, WorktreeInspection } from '../ports/git';
 import type { CoreDeps } from './deps';
 import { runIsolationCheck } from './isolation';
-import { hostbridgeRefPrefix, inspectSandbox } from './isolated-git';
+import { hostbridgeRefPrefix } from '../features/git/isolated-git';
+import { workspaceGit } from '../features/git/workspace-git';
 import { provisionWorktree } from './provision-worktree';
 import { toDomainError, transition } from './shared';
 
@@ -45,6 +46,7 @@ export interface BranchOverview {
 }
 
 const MAX_SUGGESTIONS = 1000;
+const NOTHING_TO_LOSE: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null, head: null, ahead: 0, behind: 0 };
 /** New branches start from this branch when the repository has it (git-flow style). */
 export const NEW_BRANCH_BASE = 'develop';
 
@@ -107,7 +109,7 @@ export function worktreeUseCases(deps: CoreDeps) {
         return { inspection: null, error: 'the sandbox is stopped; start it to check for work that exists only there', registered: false };
       }
       try {
-        return { inspection: await inspectSandbox(deps, project, wt, sandbox), error: null, registered: false };
+        return { inspection: await workspaceGit(deps, { project, worktree: wt, sandbox }).inspect(), error: null, registered: false };
       } catch (e) {
         return { inspection: null, error: message(e), registered: false };
       }
@@ -251,7 +253,7 @@ export function worktreeUseCases(deps: CoreDeps) {
       const project = await deps.projects.get(wt.projectId);
       if (!project) return err(errors.projectNotFound(wt.projectId));
       const checked = await inspectForDelete(project, wt);
-      const inspection = checked.inspection ?? { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+      const inspection = checked.inspection ?? NOTHING_TO_LOSE;
       const inspectionError = checked.error;
       return ok({
         worktreeId,
@@ -361,6 +363,14 @@ export function worktreeUseCases(deps: CoreDeps) {
         to: 'ready',
         error: null,
       });
+      // Show fresh git numbers for the worktree (best effort, in the background).
+      const project = await deps.projects.get(wt.projectId);
+      if (project && wt.branch) {
+        const fresh = await deps.sandboxes.getByWorktree(worktreeId);
+        deps.tasks.run(`git state ${worktreeId}`, async () => {
+          await workspaceGit(deps, { project, worktree: wt, sandbox: fresh }).state().catch(() => null);
+        });
+      }
       return ok({ ...wt, sandbox: await deps.sandboxes.getByWorktree(worktreeId) });
     },
 

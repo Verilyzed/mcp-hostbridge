@@ -72,6 +72,7 @@ export async function daemonDeps(
       sandboxImage: 'ubuntu',
       isolateNetwork: true,
       bundleMaxBytes: 50 * 1024 * 1024,
+      githubHosts: ['github.com'],
       guestAgent: '// guest',
       approvalTimeoutMs: 60_000,
       host: { os: process.platform, path: process.env.PATH ?? '/usr/bin:/bin', env: { HOME: dir } },

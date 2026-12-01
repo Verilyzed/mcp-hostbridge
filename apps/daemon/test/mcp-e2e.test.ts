@@ -86,7 +86,8 @@ describe('agent -> host over the relay', () => {
   it('lists the HostBridge tools', async () => {
     const client = await connectClient();
     const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toEqual(['list_commands', 'run_command', 'get_command_log', 'request_command', 'get_project_config']);
+    // The main folder has no branch of its own: of the host features only git_fetch applies.
+    expect(tools).toEqual(['list_commands', 'run_command', 'get_command_log', 'request_command', 'git_fetch', 'get_project_config']);
     const commands = JSON.parse(textOf(await client.callTool({ name: 'list_commands', arguments: {} })));
     expect(commands.map((c: { id: string }) => c.id)).toEqual(['host_info', 'host_echo']);
     await client.close();

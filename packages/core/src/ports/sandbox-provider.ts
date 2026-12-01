@@ -30,6 +30,17 @@ export interface SandboxProvider {
   list(): Promise<SandboxRef[]>;
 }
 
+/** How an editor attaches over SSH (VS Code Remote-SSH). Not a lifecycle concern. */
+export interface RemoteEditorAccess {
+  /** The ssh host of this sandbox as the Mac's ssh config knows it, e.g. `<machine>@orb`. */
+  sshHost(ref: SandboxRef): string;
+}
+
+/** The Mac's effective ssh client config for a host (`ssh -G`): option name (lower case) -> values. */
+export interface SshConfigInspector {
+  effective(host: string): Promise<Map<string, string[]>>;
+}
+
 /** How a human attaches a terminal. Not a lifecycle concern. */
 export interface TerminalAccess {
   attachArgv(ref: SandboxRef, cwd: string, command: readonly string[], user?: string): string[];

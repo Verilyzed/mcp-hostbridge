@@ -11,6 +11,8 @@ import {
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
+import { GitPanel } from './GitPanel';
+import { MODES, ModeBadge, ModeIcon } from './modes';
 import { useStored } from './storage';
 import { Chip, ConfirmButton, CopyText, ErrorText, Highlight, time, useCopy } from './ui';
 import {
@@ -40,44 +42,6 @@ export const claudeCommand = (w: WorktreeView) =>
   w.sandbox ? `orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} hostbridge-claude` : null;
 
 const nowIso = () => new Date().toISOString();
-
-const MODES: Record<WorkspaceMode, { label: string; title: string; hint: string }> = {
-  mounted: {
-    label: 'Mounted',
-    title: 'Mounted: a folder on this Mac is shared with the sandbox at /workspace. Host commands are available.',
-    hint: 'A git worktree folder on this Mac, shared with the sandbox. Host commands available.',
-  },
-  isolated: {
-    label: 'Isolated',
-    title: 'Isolated: the sandbox keeps its own clone; nothing on this Mac is shared. Fetch and push go through HostBridge.',
-    hint: 'The sandbox keeps its own clone; nothing on this Mac is shared. No host commands; fetch and push go through HostBridge.',
-  },
-};
-
-/** Folder (mounted: shared with this Mac) or padlock (isolated: nothing shared). */
-function ModeIcon({ mode }: { mode: WorkspaceMode }) {
-  return (
-    <svg className="mode-icon" viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
-      {mode === 'mounted' ? (
-        <path d="M1.75 3.5h4l1.5 1.5h7v7.5H1.75z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-      ) : (
-        <>
-          <rect x="3" y="7" width="10" height="7" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-          <path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2" fill="none" stroke="currentColor" strokeWidth="1.5" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-export function ModeBadge({ mode }: { mode: WorkspaceMode }) {
-  return (
-    <span className={`mode-badge mode-${mode}`} title={MODES[mode].title}>
-      <ModeIcon mode={mode} />
-      {MODES[mode].label}
-    </span>
-  );
-}
 
 /** The worktree list: search, filters, sort, folding, and creating new ones. */
 export function WorktreesSection({ project: p, focusId }: { project: ProjectView; focusId: string | null }) {
@@ -517,6 +481,18 @@ function WorktreeCard({
   const qc = useQueryClient();
   const refresh = () => qc.invalidateQueries();
   const start = useMutation({ mutationFn: () => api.startSandbox(w.id), onSettled: refresh });
+  // Isolated: no folder on this Mac, so VS Code connects over SSH (starting the sandbox first if needed).
+  const openRemote = useMutation({
+    mutationFn: async () => {
+      if (!facts.running) await api.startSandbox(w.id);
+      return api.remoteEditor(w.id);
+    },
+    onSuccess: (target) => {
+      onUse();
+      location.href = target.uri;
+    },
+    onSettled: refresh,
+  });
   const stop = useMutation({ mutationFn: () => api.stopSandbox(w.id), onSettled: refresh });
   const ref = useRef<HTMLElement>(null);
   const [copied, copy] = useCopy();
@@ -526,7 +502,7 @@ function WorktreeCard({
   const claude = claudeCommand(w);
   const ready = w.state === 'ready';
   const bodyId = `worktree-body-${w.id}`;
-  const sync = w.mode === 'isolated' ? syncSummary(w.sandbox?.git) : { parts: [], short: null, work: false };
+  const sync = syncSummary(w.sandbox?.git);
   const sandboxState = facts.running ? 'running' : channel?.state === 'retrying' ? 'link retrying' : channel?.state === 'connecting' ? 'connecting' : 'stopped';
 
   return (
@@ -557,16 +533,28 @@ function WorktreeCard({
             </Chip>
           )}
           {sync.short && (
-            <span className="sync-chip" title={`Git in the sandbox: ${sync.parts.join(', ')}`}>
+            <span className="sync-chip" title={`Git: ${sync.parts.join(', ')}`}>
               {sync.short}
             </span>
           )}
         </span>
         <span className="row quick">
-          {w.hostPath && (
+          {w.hostPath ? (
             <a className="button secondary small" href={vscodeLink(w.hostPath)} onClick={onUse}>
               VS Code
             </a>
+          ) : (
+            ready && (
+              <button
+                type="button"
+                className="secondary small"
+                title="Open the sandbox's /workspace in VS Code over SSH (needs the Remote - SSH extension)"
+                disabled={openRemote.isPending}
+                onClick={() => openRemote.mutate()}
+              >
+                {openRemote.isPending ? 'Opening…' : 'VS Code'}
+              </button>
+            )
           )}
           {ready && claude && (
             <button
@@ -614,7 +602,7 @@ function WorktreeCard({
           </details>
         </span>
       </div>
-      <ErrorText error={start.error ?? stop.error} />
+      <ErrorText error={start.error ?? stop.error ?? openRemote.error} />
       {!folded && (
         <div id={bodyId} className="worktree-body">
           <WorktreeBody worktree={w} channel={channel} running={facts.running} />
@@ -706,7 +694,7 @@ function WorktreeBody({ worktree: w, channel, running }: { worktree: WorktreeVie
         )}
       </dl>
 
-      {w.mode === 'isolated' && w.state === 'ready' && <SyncPanel worktree={w} running={running} />}
+      {w.branch && w.state === 'ready' && <GitPanel worktree={w} running={running} />}
 
       {report && (
         <details open={!report.ok}>
@@ -743,66 +731,6 @@ function WorktreeBody({ worktree: w, channel, running }: { worktree: WorktreeVie
   );
 }
 
-/** Isolated worktrees: the clone's state, and fetch / push through this Mac. */
-function SyncPanel({ worktree: w, running }: { worktree: WorktreeView; running: boolean }) {
-  const qc = useQueryClient();
-  const refresh = () => qc.invalidateQueries();
-  const check = useMutation({ mutationFn: () => api.refreshGit(w.id), onSettled: refresh });
-  const fetchIn = useMutation({ mutationFn: () => api.fetchGit(w.id), onSettled: refresh });
-  const push = useMutation({ mutationFn: () => api.pushGit(w.id), onSettled: refresh });
-  const git = w.sandbox?.git;
-  const sync = syncSummary(git);
-  const busy = check.isPending || fetchIn.isPending || push.isPending;
-  // Opening the card shows fresh numbers (at most once a minute).
-  const stale = !git || Date.now() - Date.parse(git.checkedAt) > 60_000;
-  const { mutate: recheck } = check;
-  useEffect(() => {
-    if (running && stale) recheck();
-  }, [running, stale, recheck]);
-  const toPush = git ? (git.upstream ? git.ahead : git.unpushed) : 0;
-  return (
-    <section className="sync" aria-label="Git in the sandbox">
-      <div className="row wrap-row sync-head">
-        <strong>Git</strong>
-        <span>{git ? sync.parts.join(' · ') : running ? 'Checking…' : 'Start the sandbox to see its git state'}</span>
-        {git && <span className="muted small">checked {time(git.checkedAt)}</span>}
-      </div>
-      {git?.otherBranch && (
-        <p className="muted small">
-          The sandbox has <code>{git.otherBranch}</code> checked out, not <code>{w.branch}</code>. Push sends <code>{w.branch}</code>.
-        </p>
-      )}
-      <div className="row wrap-row">
-        <button type="button" className="secondary" disabled={!running || busy} onClick={() => fetchIn.mutate()}>
-          {fetchIn.isPending ? 'Fetching…' : 'Fetch'}
-        </button>
-        <button type="button" className={toPush ? 'primary' : 'secondary'} disabled={!running || busy || !git?.head} onClick={() => push.mutate()}>
-          {push.isPending ? 'Pushing…' : `Push ${w.branch}`}
-        </button>
-        <button type="button" className="ghost small" disabled={!running || busy} onClick={() => check.mutate()}>
-          Refresh
-        </button>
-      </div>
-      {fetchIn.data && (
-        <p className="muted small" aria-live="polite">
-          {fetchIn.data.updatedRefs ? `Sent ${fetchIn.data.updatedRefs} updated branch(es) from origin into the sandbox.` : 'The sandbox was already up to date.'}
-          {fetchIn.data.warning && <span className="error"> {fetchIn.data.warning}</span>}
-        </p>
-      )}
-      {push.data && (
-        <p className="ok-text small" aria-live="polite">
-          Pushed <code>{push.data.sha.slice(0, 10)}</code> to origin/{push.data.branch}.
-        </p>
-      )}
-      <ErrorText error={check.error ?? fetchIn.error ?? push.error} />
-      <p className="muted small">
-        Fetch and push run on this Mac with your git credentials; the sandbox has none. Push sends only <code>{w.branch}</code>, never forced. The agent can do the same
-        with its <code>git_fetch</code> and <code>git_push</code> tools; its pushes wait for your approval.
-      </p>
-    </section>
-  );
-}
-
 function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -816,7 +744,7 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
   const del = useMutation({ mutationFn: () => api.deleteWorktree(w.id, opts), onSettled: () => qc.invalidateQueries() });
   const isolated = w.mode === 'isolated';
   const start = useMutation({ mutationFn: () => api.startSandbox(w.id), onSettled: () => qc.invalidateQueries() });
-  const push = useMutation({ mutationFn: () => api.pushGit(w.id), onSettled: () => qc.invalidateQueries() });
+  const push = useMutation({ mutationFn: () => api.gitPush(w.id), onSettled: () => qc.invalidateQueries() });
   if (!open) {
     return (
       <div>
@@ -876,7 +804,7 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
                   : i.unpushed
                     ? `${i.unpushed} commit(s) only on this branch`
                     : 'Every commit is on another branch or a remote'}
-                {isolated && i.unpushed > 0 && (
+                {i.unpushed > 0 && w.state === 'ready' && (
                   <>
                     {' '}
                     <button

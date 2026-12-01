@@ -205,6 +205,7 @@ input.grow { flex: 1; min-width: 220px; }
 .request textarea { margin-top: 8px; }
 .reason { margin: 0; padding: 8px 12px; border-left: 3px solid var(--line); background: var(--sunken); border-radius: 0 6px 6px 0; }
 .reason p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-details { margin: 0; padding: 8px 10px; background: var(--sunken); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto; }
 .risks { list-style: none; padding: 0; margin: 0; display: grid; gap: 4px; font-size: 14px; }
 .risk-high { color: var(--bad); }
 .risk-medium { color: var(--warn); }
@@ -315,10 +316,11 @@ input.search { min-width: 220px; flex: 1; }
 .mode-badge.mode-mounted { color: var(--muted); background: var(--sunken); }
 .mode-badge.mode-isolated { color: var(--isolated); background: color-mix(in srgb, var(--isolated) 14%, transparent); }
 .worktree.mode-isolated { box-shadow: inset 3px 0 0 var(--isolated); }
+.worktree.mode-isolated .sync-chip { color: var(--isolated); }
 .worktree.mode-isolated.focused { box-shadow: inset 3px 0 0 var(--isolated), 0 0 0 1px var(--accent); }
 .filter-chip.mode-chip { display: inline-flex; align-items: center; gap: 4px; }
 .filter-chip.mode-isolated[aria-pressed='true'] { background: var(--isolated); border-color: var(--isolated); color: var(--surface); }
-.sync-chip { font: 600 12px/18px var(--font-mono); color: var(--isolated); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sync-chip { font: 600 12px/18px var(--font-mono); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Mode switch of the new-worktree form: native radios, drawn as a segmented control. */
 .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; padding: 2px; margin: 0; gap: 2px; background: var(--sunken); }
@@ -330,10 +332,22 @@ input.search { min-width: 220px; flex: 1; }
 .mode-hint { display: flex; gap: 6px; align-items: baseline; justify-content: flex-end; flex-wrap: wrap; text-align: right; }
 .mode-hint.mode-isolated { color: var(--isolated); }
 
-/* Isolated card: git in the sandbox */
-.sync { display: grid; gap: 8px; padding: 10px 12px; border-radius: 6px; background: color-mix(in srgb, var(--isolated) 6%, var(--surface)); border: 1px solid color-mix(in srgb, var(--isolated) 25%, var(--line)); }
-.sync-head { gap: 6px 12px; align-items: baseline; }
-.sync p { margin: 0; }
+/* Git panel on a worktree card (both modes; isolated ones tinted) */
+.git-panel { display: grid; gap: 8px; padding: 10px 12px; border-radius: 6px; background: var(--sunken); border: 1px solid var(--line); }
+.git-panel.mode-isolated { background: color-mix(in srgb, var(--isolated) 6%, var(--surface)); border-color: color-mix(in srgb, var(--isolated) 25%, var(--line)); }
+.git-head { gap: 6px 12px; align-items: baseline; }
+.git-panel p { margin: 0; }
+.pr-line { gap: 6px 10px; align-items: baseline; }
+
+/* Host features panel */
+.feature-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.feature { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.feature.off { opacity: 0.75; }
+.feature p { margin: 0; }
+.feature-head { justify-content: space-between; gap: 8px; }
+.feature-tools { border-collapse: collapse; width: auto; }
+.feature-tools th { text-align: left; font-weight: normal; padding: 2px 12px 2px 0; }
+.feature-tools td { padding: 2px 0; }
 
 @media (max-width: 640px) {
   .segmented { width: 100%; }

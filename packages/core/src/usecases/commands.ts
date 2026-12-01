@@ -23,7 +23,7 @@ export interface CommandInfo {
 }
 
 
-/** `gate` is shared with every use case that waits for an approval (git_push). */
+/** `gate` is shared with every use case that waits for an approval (host feature tools too). */
 export function commandUseCases(deps: CoreDeps, gate: DecisionGate = new DecisionGate()) {
   const engine = createRunEngine(deps);
   const now = engine.now;
@@ -156,12 +156,9 @@ export function commandUseCases(deps: CoreDeps, gate: DecisionGate = new Decisio
         project: project.name,
         mode: worktree?.mode ?? 'mounted',
         workspace: WORKSPACE_GUEST_PATH,
-        ...(isolated
-          ? {
-              hostCommands: HOST_COMMANDS_OFF,
-              git: 'This sandbox has its own clone in /workspace and no git credentials. git_fetch updates origin/* from the remote; git_push pushes this worktree\'s branch (the user approves it).',
-            }
-          : {}),
+        ...(isolated ? { hostCommands: HOST_COMMANDS_OFF } : {}),
+        hostFeatures:
+          "This sandbox has no git or GitHub credentials. Use the host feature tools instead: git_fetch and git_push for this worktree's branch, pr_create / pr_view / pr_checks / pr_comment for its pull request. They run on the user's Mac with the user's login; some wait for approval.",
         stacks: project.stack.stacks,
         palettes: project.config.palettes,
         commands: commands.map((c) => ({ id: c.spec.id, policy: decide(c, deps.settings.host).decision })),

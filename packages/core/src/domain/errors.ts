@@ -35,8 +35,9 @@ export type DomainError =
   | { code: 'SourceNotFound'; message: string; sourceId: string }
   | { code: 'RequestNotFound'; message: string; requestId: string }
   | { code: 'RequestLimit'; message: string }
-  | { code: 'WrongMode'; message: string; worktreeId: string }
-  | { code: 'PushRejected'; message: string; reason: 'non-fast-forward' | 'other' };
+  | { code: 'PushRejected'; message: string; reason: 'non-fast-forward' | 'other' }
+  | { code: 'FeatureUnavailable'; message: string; featureId: string }
+  | { code: 'EditorUnavailable'; message: string };
 
 export type DomainErrorCode = DomainError['code'];
 
@@ -177,8 +178,9 @@ export const errors = {
     requestId,
   }),
   requestLimit: (message: string): DomainError => ({ code: 'RequestLimit', message }),
-  wrongMode: (worktreeId: string, message: string): DomainError => ({ code: 'WrongMode', message, worktreeId }),
   pushRejected: (reason: 'non-fast-forward' | 'other', message: string): DomainError => ({ code: 'PushRejected', message, reason }),
+  featureUnavailable: (featureId: string, message: string): DomainError => ({ code: 'FeatureUnavailable', message, featureId }),
+  editorUnavailable: (message: string): DomainError => ({ code: 'EditorUnavailable', message }),
   sourceNotFound: (sourceId: string): DomainError => ({
     code: 'SourceNotFound',
     message: `Marketplace source not found: ${sourceId}`,

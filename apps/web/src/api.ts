@@ -10,9 +10,13 @@ import type {
   CommandRun,
   ConfigReview,
   DeletePreview,
+  FeatureInfo,
+  FeatureSettings,
+  PullRequest,
+  RemoteEditorTarget,
   FetchResult,
   PushResult,
-  SandboxGit,
+  GitState,
   WorkspaceMode,
   MarketEntry,
   MarketplaceSource,
@@ -104,10 +108,15 @@ export const api = {
   createWorktree: (projectId: string, branch: string, opts: { base?: BaseBranch | null; mode?: WorkspaceMode } = {}) =>
     call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch, ...(opts.base ? { base: opts.base } : {}), ...(opts.mode ? { mode: opts.mode } : {}) }),
   setDefaultMode: (projectId: string, mode: WorkspaceMode) => call<{ defaultMode: WorkspaceMode }>('PUT', `/api/projects/${projectId}/default-mode`, { mode }),
-  /** Isolated worktrees: the sandbox's clone and the remote. */
-  refreshGit: (worktreeId: string) => call<{ git: SandboxGit | null }>('POST', `/api/worktrees/${worktreeId}/git/refresh`),
-  fetchGit: (worktreeId: string) => call<FetchResult>('POST', `/api/worktrees/${worktreeId}/git/fetch`),
-  pushGit: (worktreeId: string) => call<PushResult>('POST', `/api/worktrees/${worktreeId}/git/push`),
+  /** Host features: the panel, and the same tools the agent has, started by the user (audited, no approval). */
+  features: (projectId: string) => call<FeatureInfo[]>('GET', `/api/projects/${projectId}/features`),
+  setFeatures: (projectId: string, settings: FeatureSettings) => call<FeatureSettings>('PUT', `/api/projects/${projectId}/features`, settings),
+  gitFetch: (worktreeId: string) => call<FetchResult>('POST', `/api/worktrees/${worktreeId}/tools/git_fetch`, {}),
+  gitPush: (worktreeId: string) => call<PushResult>('POST', `/api/worktrees/${worktreeId}/tools/git_push`, {}),
+  refreshGit: (worktreeId: string) => call<{ git: GitState | null }>('POST', `/api/worktrees/${worktreeId}/git/refresh`),
+  /** Isolated worktrees: where VS Code connects over SSH (the daemon checks the Mac's ssh config first). */
+  remoteEditor: (worktreeId: string) => call<RemoteEditorTarget>('GET', `/api/worktrees/${worktreeId}/remote-editor`),
+  pullRequest: (worktreeId: string) => call<{ pullRequest: PullRequest | null }>('GET', `/api/worktrees/${worktreeId}/pull-request`),
   deletePreview: (worktreeId: string) => call<DeletePreview>('GET', `/api/worktrees/${worktreeId}/delete-preview`),
   deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
     call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),

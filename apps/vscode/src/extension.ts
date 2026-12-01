@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
-import type { ApprovalRequest, ProjectView, WorkspaceMode, WorktreeLookup } from '@hostbridge/core';
+import { type ApprovalRequest, FEATURE_TOOL_NAMES, type ProjectView, type WorkspaceMode, type WorktreeLookup } from '@hostbridge/core';
 import { ApiError, HostBridgeClient, readDiscovery } from './client';
+import { checkCredentialBridge, openSandboxTerminal, openSandboxWindow, sandboxSshHost } from './sandbox-window';
 
 /**
  * HostBridge in the editor: finds the sandbox for the open folder, opens Claude
@@ -46,10 +47,18 @@ export function activate(context: vscode.ExtensionContext) {
     return folder?.uri.scheme === 'file' ? folder.uri.fsPath : null;
   }
 
+  /** Set when this window is connected over SSH to a HostBridge sandbox. */
+  const sshHost = sandboxSshHost();
+  let checkedBridge = false;
+
   async function refresh() {
     const c = await connect().catch(() => null);
     const path = folderPath();
-    current = c && path ? await c.lookup(path).catch(() => null) : null;
+    current = !c ? null : sshHost ? await c.lookupSshHost(sshHost).catch(() => null) : path ? await c.lookup(path).catch(() => null) : null;
+    if (sshHost && current && !checkedBridge) {
+      checkedBridge = true;
+      void checkCredentialBridge();
+    }
     if (!c) {
       status.text = '$(debug-disconnect) HostBridge';
       status.tooltip = 'The HostBridge daemon is not running';
@@ -60,7 +69,8 @@ export function activate(context: vscode.ExtensionContext) {
       const name = current.worktree.sandbox?.ref.name ?? 'no sandbox';
       const state = current.worktree.state !== 'ready' ? current.worktree.state : current.sandboxStatus ?? 'unknown';
       const where = current.worktree.branch ?? current.projectName;
-      status.text = `$(${state === 'running' ? 'vm-running' : 'vm'}) ${where} · ${state}`;
+      const icon = current.worktree.mode === 'isolated' ? 'lock' : state === 'running' ? 'vm-running' : 'vm';
+      status.text = `$(${icon}) ${where} · ${current.worktree.mode === 'isolated' ? 'isolated · ' : ''}${state}`;
       status.tooltip = `HostBridge: ${current.projectName}${current.worktree.branch ? ` (${current.worktree.branch})` : ''}, sandbox ${name} ${state}. Click to open Claude.`;
       status.show();
     }
@@ -75,8 +85,8 @@ export function activate(context: vscode.ExtensionContext) {
 
   async function notifyApproval(a: ApprovalRequest) {
     const choice = await vscode.window.showWarningMessage(
-      a.commandId === 'git_push'
-        ? `HostBridge: the agent wants to push: ${a.argv.join(' ')}`
+      (FEATURE_TOOL_NAMES as readonly string[]).includes(a.commandId)
+        ? `HostBridge: the agent asks: ${a.description.split('\n')[0]}`
         : `HostBridge: ${a.commandId} wants to run on your Mac: ${a.argv.join(' ')}`,
       'Run it',
       'Deny',
@@ -115,6 +125,8 @@ export function activate(context: vscode.ExtensionContext) {
     const c = client;
     if (!c) throw new Error('The HostBridge daemon is not running.');
     if (found.worktree.state !== 'ready') throw new Error(`The sandbox is ${found.worktree.state}. See the HostBridge web app.`);
+    // In a window that is already inside the sandbox, its own terminals run there.
+    if (sshHost) return openSandboxTerminal(found);
     let target = found;
     if (found.sandboxStatus !== 'running') {
       await vscode.window.withProgress(
@@ -184,7 +196,9 @@ export function activate(context: vscode.ExtensionContext) {
     if (!ready) return;
     if (ready.worktree.state !== 'ready') throw new Error(ready.worktree.lastError ?? `Worktree is ${ready.worktree.state}`);
     if (ready.worktree.mode === 'isolated' || !ready.worktree.hostPath) {
-      if (await vscode.window.showInformationMessage(`Isolated worktree ${branch} is ready.`, 'Open Claude')) await openClaudeIn(ready);
+      const choice = await vscode.window.showInformationMessage(`Isolated worktree ${branch} is ready.`, 'Open in New Window (SSH)', 'Open Claude Here');
+      if (choice === 'Open in New Window (SSH)') await openSandboxWindow(c, ready);
+      else if (choice) await openClaudeIn(ready);
       return;
     }
     const folder = ready.worktree.hostPath;
@@ -206,8 +220,19 @@ export function activate(context: vscode.ExtensionContext) {
       matchOnDetail: true,
     });
     if (!pick) return;
-    // Isolated worktrees have no folder on this Mac: open their Claude terminal here instead.
-    if (!pick.path) return openClaudeIn(await c.terminal(pick.worktreeId));
+    // Isolated worktrees have no folder on this Mac: a new window over SSH, or Claude here.
+    if (!pick.path) {
+      const found = await c.terminal(pick.worktreeId);
+      const how = await vscode.window.showQuickPick(
+        [
+          { label: '$(remote) Open in a new window (SSH)', detail: "The sandbox's /workspace; your ssh config is checked to forward nothing", ssh: true },
+          { label: '$(terminal) Claude terminal in this window', detail: 'Only a terminal; nothing else connects to the sandbox', ssh: false },
+        ],
+        { title: `Isolated worktree ${found.worktree.branch ?? ''}` },
+      );
+      if (!how) return;
+      return how.ssh ? openSandboxWindow(c, found) : openClaudeIn(found);
+    }
     await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(pick.path), { forceNewWindow: true });
   });
 
@@ -227,6 +252,15 @@ export function activate(context: vscode.ExtensionContext) {
     await client?.decide(item.approval.id, false, reason || undefined);
     await refresh();
   });
+
+  // Leaving a sandbox window: have the daemon prove the sandbox's isolation again.
+  if (sshHost) {
+    context.subscriptions.push({
+      dispose: () => {
+        if (current && client) void client.verify(current.worktree.id).catch(() => {});
+      },
+    });
+  }
 
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(() => void refresh()));
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => void refresh()));

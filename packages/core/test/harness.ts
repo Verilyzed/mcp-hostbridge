@@ -3,6 +3,7 @@ import { type CoreDeps, createUseCases, type DomainEvent, InProcessEventBus } fr
 import {
   FakeConfigStore,
   FakeGit,
+  FakePullRequests,
   FakeTempFiles,
   FakeMarketplace,
   InMemorySources,
@@ -38,6 +39,7 @@ export function harness(
   const marketplace = new FakeMarketplace();
   const secrets = new InMemorySecrets();
   const tempFiles = new FakeTempFiles();
+  const pullRequests = new FakePullRequests();
   const deps: CoreDeps = {
     projects: new InMemoryProjects(),
     worktrees: new InMemoryWorktrees(),
@@ -61,14 +63,16 @@ export function harness(
     ids: new SequentialIds(),
     tasks,
     tempFiles,
+    pullRequests,
     settings: {
       sandboxImage: 'ubuntu',
       isolateNetwork: true,
       bundleMaxBytes: 10 * 1024 * 1024,
+      githubHosts: ['github.com'],
       guestAgent: opts.guestAgent === undefined ? '// guest agent' : opts.guestAgent,
       approvalTimeoutMs: 600_000,
       host: { os: 'darwin', path: '/usr/bin:/bin', env: { HOME: '/Users/dev', SECRET_TOKEN: 'x', DOCKER_HOST: 'unix:///d' } },
     },
   };
-  return { deps, tempFiles, secrets, provider, tasks, folders, configStore, runner, timers, git, marketplace, events: seen, uc: createUseCases(deps) };
+  return { deps, pullRequests, tempFiles, secrets, provider, tasks, folders, configStore, runner, timers, git, marketplace, events: seen, uc: createUseCases(deps) };
 }

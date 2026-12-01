@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { ApprovalRequest, ProjectView, WorkspaceMode, Worktree, WorktreeLookup } from '@hostbridge/core';
+import type { ApprovalRequest, ProjectView, RemoteEditorTarget, WorkspaceMode, Worktree, WorktreeLookup } from '@hostbridge/core';
 
 /** The API version this extension speaks; the daemon sends its own on every response. */
 export const EXTENSION_API_VERSION = 1;
@@ -84,6 +84,26 @@ export class HostBridgeClient {
       if (e instanceof ApiError && (e.status === 404 || e.status === 422)) return null;
       throw e;
     }
+  }
+
+  /** The worktree of a VS Code window that is connected to a sandbox over SSH. */
+  async lookupSshHost(sshHost: string): Promise<WorktreeLookup | null> {
+    try {
+      return (await this.#call<WorktreeLookup>('GET', `/api/lookup?sshHost=${encodeURIComponent(sshHost)}`)).data;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /** Where VS Code connects over SSH for an isolated worktree (the daemon checks the Mac's ssh config first). */
+  async remoteEditor(worktreeId: string): Promise<RemoteEditorTarget> {
+    return (await this.#call<RemoteEditorTarget>('GET', `/api/worktrees/${worktreeId}/remote-editor`)).data;
+  }
+
+  /** Runs the isolation probe again. */
+  async verify(worktreeId: string) {
+    return (await this.#call<unknown>('POST', `/api/worktrees/${worktreeId}/verify`)).data;
   }
 
   async startSandbox(worktreeId: string) {

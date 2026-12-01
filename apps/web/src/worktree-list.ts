@@ -1,4 +1,4 @@
-import type { BranchSuggestion, CommandRun, ProjectView, SandboxGit, WorkspaceMode, WorktreeView } from '@hostbridge/core';
+import type { BranchSuggestion, CommandRun, ProjectView, GitState, WorkspaceMode, WorktreeView } from '@hostbridge/core';
 
 /** Pure list logic for the worktree list, the projects list, ⌘K and the audit log. No React. */
 
@@ -216,7 +216,7 @@ export function branchMatches(
 }
 
 /** An isolated sandbox's git state in words, for the card and its folded row. */
-export function syncSummary(git: SandboxGit | null | undefined): { parts: string[]; short: string | null; work: boolean } {
+export function syncSummary(git: GitState | null | undefined): { parts: string[]; short: string | null; work: boolean } {
   if (!git) return { parts: [], short: null, work: false };
   // Without origin/<branch>, every commit on no remote is still to push.
   const toPush = git.upstream ? git.ahead : git.unpushed;

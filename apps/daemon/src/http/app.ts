@@ -195,17 +195,30 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.setDefaultMode(req.params.id, (req.body as { mode?: unknown } | undefined)?.mode);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
-  // Isolated worktrees: the sandbox's clone, synced with the remote through the host.
-  app.post<W>('/api/worktrees/:id/git/refresh', async (req, reply) => {
-    const r = await uc.refreshSandboxGit(req.params.id);
-    return r.ok ? { git: r.value } : sendDomainError(reply, r.error);
-  });
-  app.post<W>('/api/worktrees/:id/git/fetch', async (req, reply) => {
-    const r = await uc.fetchIntoSandbox(req.params.id);
+  // Host features: the panel's settings, and the same tools the agent has, started by the user.
+  app.get<W>('/api/projects/:id/features', async (req, reply) => {
+    const r = await uc.listFeatures(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
-  app.post<W>('/api/worktrees/:id/git/push', async (req, reply) => {
-    const r = await uc.pushFromSandbox(req.params.id);
+  app.put<W>('/api/projects/:id/features', async (req, reply) => {
+    const r = await uc.setFeatureSettings(req.params.id, req.body);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<{ Params: { id: string; tool: string } }>('/api/worktrees/:id/tools/:tool', async (req, reply) => {
+    const r = await uc.runFeatureTool(req.params.id, req.params.tool, req.body ?? {});
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/worktrees/:id/git/refresh', async (req, reply) => {
+    const r = await uc.refreshWorktreeGit(req.params.id);
+    return r.ok ? { git: r.value } : sendDomainError(reply, r.error);
+  });
+  app.get<W>('/api/worktrees/:id/pull-request', async (req, reply) => {
+    const r = await uc.worktreePullRequest(req.params.id);
+    return r.ok ? { pullRequest: r.value } : sendDomainError(reply, r.error);
+  });
+  // VS Code over SSH into an isolated sandbox (after checking the Mac's ssh config forwards nothing).
+  app.get<W>('/api/worktrees/:id/remote-editor', async (req, reply) => {
+    const r = await uc.remoteEditor(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.get<W>('/api/worktrees/:id/terminal', async (req, reply) => {
@@ -237,9 +250,11 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.startSandbox(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
-  app.get<{ Querystring: { path?: string } }>('/api/lookup', async (req, reply) => {
-    if (!req.query.path) return sendProblem(reply, 400, 'InvalidArguments', '"path" is required');
-    const r = await uc.findWorktreeByPath(req.query.path);
+  // For editors: by folder (local windows) or by ssh host (a VS Code window inside an isolated sandbox).
+  app.get<{ Querystring: { path?: string; sshHost?: string } }>('/api/lookup', async (req, reply) => {
+    const { path, sshHost } = req.query;
+    if (!path && !sshHost) return sendProblem(reply, 400, 'InvalidArguments', '"path" or "sshHost" is required');
+    const r = sshHost ? await uc.findWorktreeBySshHost(sshHost) : await uc.findWorktreeByPath(path ?? '');
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.get('/api/reconcile', async () => uc.reconcile());

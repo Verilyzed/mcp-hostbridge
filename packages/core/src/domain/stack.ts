@@ -36,7 +36,8 @@ const RULES: Rule[] = [
     palettes: ['docker-compose'],
   },
   { stack: 'devcontainer', names: ['.devcontainer', '.devcontainer.json'] },
-  { stack: 'git', names: ['.git'], palettes: ['git-host'] },
+  // Git needs no palette: the Git host feature fetches and pushes.
+  { stack: 'git', names: ['.git'] },
 ];
 
 /** Detects stacks from the names of the project's top-level entries. */

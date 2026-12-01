@@ -18,7 +18,9 @@ import {
   BaseBranch,
   ProvisionStep,
   type Sandbox,
-  SandboxGit,
+  FeatureSettings,
+  GitState,
+  NO_FEATURE_SETTINGS,
   type SandboxRepository,
   type Worktree,
   type WorktreeRepository,
@@ -34,6 +36,8 @@ const toProject = (row: ProjectRow): Project => ({
   stack: StackInfo.catch(emptyStack).parse(row.stack),
   // A corrupt stored config falls back to "nothing installed": fail closed.
   config: ProjectConfig.catch(ProjectConfig.parse({})).parse(row.config),
+  // Unknown or corrupt settings fall back to the features' defaults.
+  features: FeatureSettings.catch(NO_FEATURE_SETTINGS).parse(row.features),
 });
 
 export class SqliteProjects implements ProjectRepository {
@@ -94,7 +98,7 @@ const toSandbox = (row: SandboxRow): Sandbox => ({
   guestPath: row.guestPath,
   guestUser: row.guestUser,
   isolation: row.isolation == null ? null : IsolationReport.nullable().catch(null).parse(row.isolation),
-  git: row.git == null ? null : SandboxGit.nullable().catch(null).parse(row.git),
+  git: row.git == null ? null : GitState.nullable().catch(null).parse(row.git),
   createdAt: row.createdAt,
 });
 

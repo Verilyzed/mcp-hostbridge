@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { api, type StoredPalette } from './api';
 import { RequestStatus } from './Requests';
 import { useStored } from './storage';
+import { HostFeaturesPanel } from './HostFeatures';
 import { Argv, Chip, ConfirmButton, ErrorText, FoldSection, openSection, PolicyChip, time } from './ui';
 import { WorktreesSection } from './Worktrees';
 import { EMPTY_RUN_FILTER, filterRuns, type RunFilter, type RunOutcome } from './worktree-list';
@@ -54,6 +55,7 @@ export function ProjectPage({ id, focusWorktree = null }: { id: string; focusWor
       <SectionBar project={p} />
       {p.configDrift !== 'none' && <ConfigReview project={p} />}
       <WorktreesSection project={p} focusId={focusWorktree} />
+      <HostFeaturesPanel project={p} />
       <CommandsPanel project={p} />
       <PalettesPanel project={p} />
       <ClaudeLoginPanel project={p} />
@@ -71,6 +73,7 @@ function SectionBar({ project: p }: { project: ProjectView }) {
   const pendingRequests = requests.data?.filter((r) => r.status === 'pending').length ?? 0;
   const items: { id: string; label: string; meta?: string; hot?: boolean }[] = [
     { id: 'worktrees', label: 'Worktrees', meta: String(p.worktrees.length) },
+    { id: 'features', label: 'Host features' },
     { id: 'commands', label: 'Commands', meta: commands.data ? String(commands.data.commands.length) : undefined },
     { id: 'palettes', label: 'Palettes', meta: String(p.config.palettes.length) },
     { id: 'login', label: 'Claude login' },
@@ -184,7 +187,7 @@ function CommandsPanel({ project: p }: { project: ProjectView }) {
   return (
     <FoldSection
       id="commands"
-      title="Host commands"
+      title="Host commands (mounted worktrees)"
       meta={commands.data ? `${commands.data.commands.length}` : undefined}
       attention={(commands.data?.problems.length ?? 0) > 0}
       actions={

@@ -11,6 +11,7 @@ import {
   type SandboxRef,
   type SandboxSpec,
   type SandboxStatus,
+  type RemoteEditorAccess,
   type TerminalAccess,
 } from '@hostbridge/core';
 import { type OrbMachine, parseOrbList } from './orb-list';
@@ -34,7 +35,7 @@ const UNSAFE_MOUNT_CHARS = /[,:\u0000-\u001f\u007f]/;
  * no SSH agent) plus one `--mount <project>:/workspace`.
  * See https://docs.orbstack.dev/machines/isolated
  */
-export class OrbStackProvider implements SandboxProvider, TerminalAccess {
+export class OrbStackProvider implements SandboxProvider, TerminalAccess, RemoteEditorAccess {
   readonly id = 'orbstack';
   readonly #orbctl: string;
   readonly #env: Record<string, string> | undefined;
@@ -149,6 +150,12 @@ export class OrbStackProvider implements SandboxProvider, TerminalAccess {
 
   async list(): Promise<SandboxRef[]> {
     return (await this.#machines()).map(toRef);
+  }
+
+  /** OrbStack's ssh config (included in ~/.ssh/config) answers `<machine>@orb`, also for isolated machines. */
+  sshHost(ref: SandboxRef): string {
+    if (!NAME.test(ref.name)) throw new SandboxProviderError(`Invalid machine name: ${ref.name}`);
+    return `${ref.name}@orb`;
   }
 
   attachArgv(ref: SandboxRef, cwd: string, command: readonly string[], user?: string): string[] {

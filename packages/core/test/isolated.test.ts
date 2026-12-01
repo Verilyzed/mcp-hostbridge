@@ -80,7 +80,7 @@ describe('isolated worktrees', () => {
 
   it('push only after the user approves; a denied push pushes nothing', async () => {
     const { uc, git, agent } = await isolated();
-    const pushing = uc.agentGitPush(agent);
+    const pushing = uc.callFeatureTool(agent, 'git_push', {});
     await new Promise((r) => setTimeout(r, 0));
     const [approval] = await uc.listPendingApprovals();
     expect(approval).toMatchObject({ commandId: 'git_push', worktreeId: agent.worktreeId });
@@ -92,7 +92,7 @@ describe('isolated worktrees', () => {
 
   it('push from the user brings the sandbox commits in as a hidden ref and pushes them as the same branch', async () => {
     const { uc, git, worktreeId } = await isolated();
-    const r = await uc.pushFromSandbox(worktreeId);
+    const r = await uc.runFeatureTool(worktreeId, 'git_push', {});
     if (!r.ok) throw new Error(r.error.message);
     expect(git.calls).toEqual(
       expect.arrayContaining([`fetch-bundle refs/heads/feature/iso -> refs/hostbridge/${worktreeId}/head`, `push origin ${git.bundleHead.slice(0, 7)}:feature/iso`]),
@@ -102,7 +102,7 @@ describe('isolated worktrees', () => {
   it('report a rejected push so the agent can fetch and rebase', async () => {
     const { uc, git, agent } = await isolated();
     git.pushOutcome = { ok: false, rejected: 'non-fast-forward', message: '! [rejected] (fetch first)' };
-    const pushing = uc.agentGitPush(agent);
+    const pushing = uc.callFeatureTool(agent, 'git_push', {});
     await new Promise((r) => setTimeout(r, 0));
     const [approval] = await uc.listPendingApprovals();
     await uc.decideApproval(approval?.id ?? '', true, null);
@@ -110,16 +110,10 @@ describe('isolated worktrees', () => {
     expect(!r.ok && r.error).toMatchObject({ code: 'PushRejected', reason: 'non-fast-forward' });
   });
 
-  it('git actions are only for isolated worktrees whose sandbox runs', async () => {
-    const h = await project();
-    const mounted = await h.uc.createWorktree(h.projectId, 'feature/m');
-    await h.tasks.idle();
-    const r = await h.uc.fetchIntoSandbox(mounted.ok ? mounted.value.id : '');
-    expect(!r.ok && r.error.code).toBe('WrongMode');
-
+  it('need a running sandbox for git (the clone lives there)', async () => {
     const iso = await isolated();
     await iso.uc.stopSandbox(iso.worktreeId);
-    const stopped = await iso.uc.pushFromSandbox(iso.worktreeId);
+    const stopped = await iso.uc.runFeatureTool(iso.worktreeId, 'git_push', {});
     expect(!stopped.ok && stopped.error.code).toBe('SandboxNotRunning');
   });
 
@@ -152,15 +146,20 @@ describe('in-sandbox git scripts', () => {
         'behind=1',
         'file= M src/a.ts',
         'file=?? notes.txt',
-        `remote=${HEAD} refs/remotes/origin/main`,
-        'remote=zzz refs/remotes/origin/bad',
-        `remote=${HEAD} refs/remotes/origin/HEAD`,
-        `remote=${HEAD} refs/heads/sneaky`,
+        `ref=${HEAD} refs/remotes/origin/main`,
+        `ref=${HEAD} refs/tags/v1.0`,
+        'ref=zzz refs/remotes/origin/bad',
+        `ref=${HEAD} refs/remotes/origin/HEAD`,
+        `ref=${HEAD} refs/heads/sneaky`,
+        `ref=${HEAD} refs/tags/../../heads/x`,
         'ahead=99',
       ]),
     );
     expect(s).toMatchObject({ head: HEAD, upstream: true, ahead: 2, behind: 1, uncommitted: ['M src/a.ts'], untracked: ['notes.txt'] });
-    expect(s?.remotes).toEqual([{ ref: 'refs/remotes/origin/main', sha: HEAD }]);
+    expect(s?.refs).toEqual([
+      { ref: 'refs/remotes/origin/main', sha: HEAD },
+      { ref: 'refs/tags/v1.0', sha: HEAD },
+    ]);
     expect(parseSandboxGitStatus(statusOut('not-a-sha'))?.head).toBeNull();
   });
 

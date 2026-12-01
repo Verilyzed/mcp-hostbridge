@@ -10,6 +10,10 @@
     "vscode": "^1.90.0"
   },
   "main": "./dist/extension.cjs",
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
   "activationEvents": [
     "onStartupFinished"
   ],

@@ -17,6 +17,11 @@ export interface WorktreeInspection {
   merged: boolean;
   /** Upstream as `remote/branch`, if set. */
   upstream: { remote: string; branch: string } | null;
+  /** The branch's head commit; null if the branch does not exist. */
+  head: string | null;
+  /** Commits on the branch not on its upstream, and the other way round (0 without upstream). */
+  ahead: number;
+  behind: number;
 }
 
 export interface BranchList {
@@ -74,8 +79,14 @@ export interface GitPort {
    * bundle) into `to`, with object checks. Returns the fetched commit id.
    */
   fetchBundle(repo: string, file: string, from: string, to: string): Promise<string>;
-  /** Pushes `from` (a local ref) to `<remote>`'s `refs/heads/<branch>`; never forced. */
-  pushRef(repo: string, remote: string, from: string, branch: string): Promise<PushOutcome>;
+  /**
+   * Pushes `from` (a commit id, `refs/heads/<branch>` itself, or a HostBridge
+   * ref) to `<remote>`'s `refs/heads/<branch>`; never forced. `setUpstream`
+   * (only with `refs/heads/<branch>`) makes the local branch track it.
+   */
+  pushRef(repo: string, remote: string, from: string, branch: string, opts?: { setUpstream?: boolean }): Promise<PushOutcome>;
+  /** The remote's URL, after the same safety checks as fetch and push. */
+  remoteUrl(repo: string, remote: string): Promise<string>;
   /** Deletes every ref under `prefix` (HostBridge's own `refs/hostbridge/<worktree>/`). */
   deleteRefs(repo: string, prefix: string): Promise<void>;
 }

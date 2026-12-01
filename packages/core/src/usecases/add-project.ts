@@ -54,6 +54,7 @@ export function addProject(deps: CoreDeps) {
       config: emptyProjectConfig(),
       configHash: null,
       sharedClaudeLogin: true,
+      features: { enabled: {}, approvals: {} },
       createdAt: now,
     };
     const worktree: Worktree = {

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { branchNameProblem, parseIsolationProbe, worktreeFolder } from '../src';
 import { harness } from './harness';
 
+const NO_COUNTS = { head: null, ahead: 0, behind: 0 };
+
 async function project() {
   const h = harness();
   h.git.addRepo('/Users/dev/shop', ['main', 'existing']);
@@ -190,14 +192,14 @@ describe('branchSuggestions', () => {
 describe('deleteWorktree', () => {
   it('previews what would be lost and suggests deleting merged branches', async () => {
     const { uc, git, worktreeId } = await withWorktree();
-    git.inspection = { uncommitted: ['M a.ts'], untracked: ['b.ts'], unpushed: 2, merged: false, upstream: { remote: 'origin', branch: 'feature/login' } };
+    git.inspection = { uncommitted: ['M a.ts'], untracked: ['b.ts'], unpushed: 2, merged: false, upstream: { remote: 'origin', branch: 'feature/login' }, ...NO_COUNTS };
     const p = await uc.previewWorktreeDeletion(worktreeId);
     expect(p.ok && p.value).toMatchObject({ branch: 'feature/login', suggest: { deleteBranch: false, deleteRemoteBranch: false } });
   });
 
   it('removes sandbox, worktree and branches in one go when nothing is lost', async () => {
     const { uc, git, provider, projectId, worktreeId, events } = await withWorktree();
-    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: { remote: 'origin', branch: 'feature/login' } };
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: { remote: 'origin', branch: 'feature/login' }, ...NO_COUNTS };
     const r = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: true, discardChanges: false });
     expect(r.ok).toBe(true);
     expect(git.calls.slice(1)).toEqual([
@@ -214,7 +216,7 @@ describe('deleteWorktree', () => {
 
   it('refuses to lose work unless confirmed, then forces', async () => {
     const { uc, git, worktreeId } = await withWorktree();
-    git.inspection = { uncommitted: ['M a.ts'], untracked: [], unpushed: 1, merged: false, upstream: null };
+    git.inspection = { uncommitted: ['M a.ts'], untracked: [], unpushed: 1, merged: false, upstream: null, ...NO_COUNTS };
     const refused = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
     expect(!refused.ok && refused.error.message).toMatch(/1 uncommitted change\(s\), 1 commit\(s\) that exist only on this branch/);
     const forced = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: true });
@@ -225,7 +227,7 @@ describe('deleteWorktree', () => {
 
   it('deletes a fresh branch that is not merged anywhere but has no commits of its own', async () => {
     const { uc, git, worktreeId } = await withWorktree();
-    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null, ...NO_COUNTS };
     const p = await uc.previewWorktreeDeletion(worktreeId);
     expect(p.ok && p.value.suggest.deleteBranch).toBe(true);
     const r = await uc.deleteWorktree(worktreeId, { deleteBranch: true, deleteRemoteBranch: false, discardChanges: false });
@@ -235,7 +237,7 @@ describe('deleteWorktree', () => {
 
   it('keeps the branch when it gained commits of its own after the check', async () => {
     const { uc, git, worktreeId } = await withWorktree();
-    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null };
+    git.inspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null, ...NO_COUNTS };
     const origRemove = git.worktreeRemove.bind(git);
     git.worktreeRemove = async (...a) => {
       await origRemove(...a);

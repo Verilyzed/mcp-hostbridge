@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { FEATURE_TOOL_NAMES } from './host-feature';
 
 export const PALETTE_SCHEMA_VERSION = 1;
 export const PALETTE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -14,7 +15,13 @@ export const RESERVED_TOOL_NAMES = [
   'get_command_log',
   'get_project_config',
   'request_command',
+  ...FEATURE_TOOL_NAMES,
 ] as const;
+
+/** Palettes a host feature replaced; still installed ones are ignored with this note. */
+export const RETIRED_PALETTES: Readonly<Record<string, string>> = {
+  'git-host': 'the Git host feature replaces it (git_fetch and git_push, in both modes)',
+};
 
 export const Approval = z.enum(['auto', 'ask', 'deny']);
 export type Approval = z.infer<typeof Approval>;

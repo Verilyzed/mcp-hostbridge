@@ -13,8 +13,9 @@ import type { SandboxProvider } from '../ports/sandbox-provider';
 import type { GitPort } from '../ports/git';
 import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { ProcessRunner } from '../ports/process-runner';
+import type { PullRequestPort } from '../ports/pull-requests';
 import type { SecretStore } from '../ports/secret-store';
-import type { TerminalAccess } from '../ports/sandbox-provider';
+import type { RemoteEditorAccess, SshConfigInspector, TerminalAccess } from '../ports/sandbox-provider';
 import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 export interface CoreSettings {
@@ -22,6 +23,8 @@ export interface CoreSettings {
   sandboxImage: string;
   /** Block other sandboxes and host IPs (internet stays reachable). */
   isolateNetwork: boolean;
+  /** Hosts whose `origin` counts as GitHub for the pull requests feature, e.g. github.com. */
+  githubHosts: string[];
   /** Largest git bundle accepted from an isolated sandbox. */
   bundleMaxBytes: number;
   /** Source of packages/guest/guest.js, installed into every sandbox. null skips the bootstrap. */
@@ -56,6 +59,12 @@ export interface CoreDeps {
   marketplace: MarketplaceReader;
   /** Host secret storage (Keychain on macOS) for the shared Claude login. */
   secrets: SecretStore;
+  /** GitHub pull requests with the user's login (`gh`); absent: the feature reports itself unavailable. */
+  pullRequests?: PullRequestPort;
+  /** How VS Code attaches to a sandbox over SSH (provider-specific), if supported. */
+  editor?: RemoteEditorAccess;
+  /** Reads the Mac's ssh client config, to check that an editor connection forwards nothing into the sandbox. */
+  ssh?: SshConfigInspector;
   /** How a person attaches a terminal to a sandbox (provider-specific), if supported. */
   terminal?: TerminalAccess;
   folderPicker?: FolderPicker;

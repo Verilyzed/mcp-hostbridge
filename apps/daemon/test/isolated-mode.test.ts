@@ -1,88 +1,35 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import type { FetchResult, PushResult } from '@hostbridge/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { HostGit } from '../src/adapters/git';
-import { localSandboxScripts } from '../src/adapters/local-sandbox-scripts';
-import { baseEnv, NodeProcessRunner } from '../src/adapters/process-runner';
 import { createMcpServer } from '../src/mcp/server';
-import { daemonDeps } from './helpers';
+import { type GitFixture, gitFixture } from './git-fixture';
 
 /**
  * Isolated mode end to end with real git: a bare `origin`, the host repository,
  * and each fake sandbox's /workspace as a local folder where the in-sandbox git
  * scripts run for real. Nothing is mounted; code moves only as bundles.
  */
-let ctx: Awaited<ReturnType<typeof daemonDeps>>;
-let root: string;
+let f: GitFixture;
+let ctx: GitFixture['ctx'];
 let origin: string;
 let repo: string;
-let sandboxes: string;
-let env: Record<string, string>;
 let projectId: string;
 let worktreeId: string;
 
-const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env }).trim();
-const workspace = async () => {
-  const sandbox = await ctx.deps.sandboxes.getByWorktree(worktreeId);
-  if (!sandbox) throw new Error('no sandbox');
-  return join(sandboxes, sandbox.ref.id);
-};
+const git = (cwd: string, ...args: string[]) => f.git(cwd, ...args);
+const workspace = () => f.workspace(worktreeId);
 /** What the agent does in the sandbox: edit and commit (it has no credentials). */
-const agentCommits = async (file: string) => {
-  const ws = await workspace();
-  writeFileSync(join(ws, file), `${file}\n`);
-  git(ws, 'add', file);
-  git(ws, 'commit', '-qm', `add ${file}`);
-  return git(ws, 'rev-parse', 'HEAD');
-};
-/** Someone else pushes to origin from their own clone. */
-const otherPushes = (branch: string, file: string) => {
-  const other = join(root, `other-${file}`);
-  execFileSync('git', ['clone', '-q', origin, other], { env });
-  git(other, 'checkout', '-q', branch);
-  writeFileSync(join(other, file), 'x\n');
-  git(other, 'add', file);
-  git(other, 'commit', '-qm', `other ${file}`);
-  git(other, 'push', '-q', 'origin', branch);
-  return git(other, 'rev-parse', 'HEAD');
-};
+const agentCommits = async (file: string) => f.commit(await workspace(), file);
+const otherPushes = (branch: string, file: string, tag?: string) => f.otherPushes(branch, file, tag);
 
 beforeAll(async () => {
-  const runner = new NodeProcessRunner();
-  ctx = await daemonDeps({ realFolders: true });
-  root = realpathSync(ctx.dir);
-  const globalConfig = join(root, 'gitconfig');
-  writeFileSync(globalConfig, '[user]\n\tname = Dev Host\n\temail = dev@host.example\n[protocol "file"]\n\tallow = always\n');
-  env = { ...baseEnv(), GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: '1' };
-  ctx.deps.git = new HostGit(runner, env, 'git', { fileRemotes: true });
-  sandboxes = join(root, 'sandboxes');
-  mkdirSync(sandboxes);
-  ctx.provider.options.onScript = localSandboxScripts(runner, sandboxes);
-
-  origin = join(root, 'origin.git');
-  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { env });
-  repo = join(root, 'shop');
-  execFileSync('git', ['clone', '-q', origin, repo], { env });
-  writeFileSync(join(repo, 'README.md'), 'shop\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'init');
-  git(repo, 'push', '-q', 'origin', 'main');
-  git(repo, 'checkout', '-q', '-b', 'develop');
-  writeFileSync(join(repo, 'dev.txt'), 'dev\n');
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'develop work');
-  git(repo, 'push', '-q', '-u', 'origin', 'develop');
-  git(repo, 'checkout', '-q', 'main');
-
-  const added = await ctx.uc.addProject({ name: 'shop', hostPath: repo });
-  if (!added.ok) throw new Error(added.error.message);
-  projectId = added.value.id;
-  await ctx.tasks.idle();
+  f = await gitFixture();
+  ({ ctx, origin, repo, projectId } = f);
 });
-afterAll(() => ctx?.cleanup());
+afterAll(() => f?.ctx.cleanup());
 
 describe('isolated mode (real git, fake sandboxes)', () => {
   it('creates a sandbox with its own clone: no mount, no host folder, branch from origin/develop', async () => {
@@ -126,7 +73,7 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     await server.connect(serverSide);
     const client = new Client({ name: 'agent', version: '1' });
     await client.connect(clientSide);
-    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['git_fetch', 'git_push', 'get_project_config']);
+    expect((await client.listTools()).tools.map((t) => t.name)).toEqual(['git_fetch', 'git_push', 'pr_create', 'pr_view', 'pr_checks', 'pr_comment', 'get_project_config']);
     const fetched = await client.callTool({ name: 'git_fetch', arguments: {} });
     expect(fetched.isError).toBeFalsy();
     const run = await client.callTool({ name: 'run_command', arguments: { command: 'x' } });
@@ -137,10 +84,10 @@ describe('isolated mode (real git, fake sandboxes)', () => {
 
   it('pushes the agent commit to origin after the user approves, with the host credentials', async () => {
     const head = await agentCommits('feature.txt');
-    const refreshed = await ctx.uc.refreshSandboxGit(worktreeId);
+    const refreshed = await ctx.uc.refreshWorktreeGit(worktreeId);
     expect(refreshed.ok && refreshed.value).toMatchObject({ head, upstream: false, unpushed: 1, changed: 0 });
 
-    const pushing = ctx.uc.agentGitPush({ projectId, worktreeId });
+    const pushing = ctx.uc.callFeatureTool({ projectId, worktreeId }, 'git_push', {});
     let pending = await ctx.uc.listPendingApprovals();
     for (let i = 0; i < 50 && pending.length === 0; i++) {
       await new Promise((r) => setTimeout(r, 20));
@@ -160,28 +107,29 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     const ws = await workspace();
     expect(git(ws, 'rev-parse', 'origin/feature/iso')).toBe(head);
     expect(git(ws, 'rev-parse', '--abbrev-ref', 'feature/iso@{upstream}')).toBe('origin/feature/iso');
-    expect(pushed.value.git).toMatchObject({ upstream: true, ahead: 0, unpushed: 0 });
+    expect((pushed.value as PushResult).git).toMatchObject({ upstream: true, ahead: 0, unpushed: 0 });
 
     const runs = await ctx.uc.listRuns(projectId);
     expect(runs.find((r) => r.commandId === 'git_push')).toMatchObject({ decision: 'approved', status: 'finished', exitCode: 0 });
   });
 
   it('fetches what others pushed into the sandbox, sending only missing commits', async () => {
-    const theirs = otherPushes('develop', 'theirs.txt');
-    const fetched = await ctx.uc.agentGitFetch({ projectId, worktreeId });
+    const theirs = otherPushes('develop', 'theirs.txt', 'v1.0');
+    const fetched = await ctx.uc.callFeatureTool({ projectId, worktreeId }, 'git_fetch', {});
     if (!fetched.ok) throw new Error(fetched.error.message);
     expect(fetched.value).toMatchObject({ remoteFetched: true, warning: null });
-    expect(fetched.value.updatedRefs).toBeGreaterThan(0);
+    expect((fetched.value as FetchResult).updatedRefs).toBeGreaterThan(0);
     expect(git(await workspace(), 'rev-parse', 'origin/develop')).toBe(theirs);
+    expect(git(await workspace(), 'rev-parse', 'v1.0^{commit}')).toBe(theirs); // tags come along
     // Nothing new: nothing to send.
-    const again = await ctx.uc.fetchIntoSandbox(worktreeId);
-    expect(again.ok && again.value.updatedRefs).toBe(0);
+    const again = await ctx.uc.runFeatureTool(worktreeId, 'git_fetch', {});
+    expect(again.ok && (again.value as FetchResult).updatedRefs).toBe(0);
   });
 
   it('refuses a push that would overwrite someone else’s commits (never forced)', async () => {
     otherPushes('feature/iso', 'collide.txt');
     await agentCommits('mine.txt');
-    const r = await ctx.uc.pushFromSandbox(worktreeId);
+    const r = await ctx.uc.runFeatureTool(worktreeId, 'git_push', {});
     expect(!r.ok && r.error).toMatchObject({ code: 'PushRejected', reason: 'non-fast-forward' });
     const runs = await ctx.uc.listRuns(projectId);
     expect(runs.find((x) => x.commandId === 'git_push' && x.decision === 'user')).toMatchObject({ status: 'finished', exitCode: 1 });

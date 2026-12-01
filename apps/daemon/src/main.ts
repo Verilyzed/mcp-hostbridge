@@ -35,7 +35,9 @@ import {
   SqliteSources,
   SqliteWorktrees,
 } from './adapters/sqlite/repositories';
+import { GhPullRequests } from './adapters/github-cli';
 import { localSandboxScripts } from './adapters/local-sandbox-scripts';
+import { OpenSshConfig } from './adapters/ssh-config';
 import { DirTempFiles, LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
 import { loadConfig } from './config';
 import { buildApp } from './http/app';
@@ -61,6 +63,8 @@ async function main() {
   const fakeSocket = [join(config.home, 'fake-mcp.sock'), join(tmpdir(), `hb-fake-${config.port}.sock`)].find(
     (p) => Buffer.byteLength(p) <= 100,
   ) ?? `/tmp/hb-fake-${config.port}.sock`;
+  const ghWorkdir = join(config.home, 'gh');
+  mkdirSync(ghWorkdir, { recursive: true, mode: 0o700 });
   const fakeSandboxes = join(config.home, 'fake-sandboxes');
   if (config.provider === 'fake') mkdirSync(fakeSandboxes, { recursive: true, mode: 0o700 });
   const provider: SandboxProvider =
@@ -106,17 +110,20 @@ async function main() {
       process.platform === 'darwin'
         ? new KeychainSecretStore(runner, baseEnv())
         : new FileSecretStore(join(config.home, 'secrets.json')),
-    ...(provider instanceof OrbStackProvider ? { terminal: provider } : {}),
+    ...(provider instanceof OrbStackProvider ? { terminal: provider, editor: provider, ssh: new OpenSshConfig(runner, baseEnv()) } : {}),
     ...(process.platform === 'darwin' ? { folderPicker: new MacFolderPicker(runner) } : {}),
     events,
     clock: systemClock,
     ids: randomIds,
     tasks,
     tempFiles: new DirTempFiles(join(config.home, 'tmp')),
+    // gh needs the user's PATH and HOME (its login lives in ~/.config/gh); it runs in an empty folder.
+    pullRequests: new GhPullRequests(runner, { ...baseEnv(), PATH: config.commandPath }, ghWorkdir, config.gh),
     settings: {
       sandboxImage: config.sandboxImage,
       isolateNetwork: config.isolateNetwork,
       bundleMaxBytes: config.bundleMaxBytes,
+      githubHosts: config.githubHosts,
       guestAgent,
       approvalTimeoutMs: config.approvalTimeoutMs,
       host: { os: process.platform, path: config.commandPath, env: { ...process.env } },

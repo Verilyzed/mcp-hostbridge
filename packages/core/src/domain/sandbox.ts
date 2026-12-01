@@ -77,12 +77,13 @@ export const IsolationReport = z.object({
 export type IsolationReport = z.infer<typeof IsolationReport>;
 
 /**
- * Last known git state of an isolated sandbox's clone, as the sandbox reported
- * it. Untrusted; shown to the user, never used to decide what runs.
+ * Last known git state of a worktree's branch: read with host git from the
+ * worktree folder (mounted), or reported by the sandbox about its clone
+ * (isolated; untrusted, shown to the user, never used to decide what runs).
  */
-export const SandboxGit = z.object({
+export const GitState = z.object({
   checkedAt: z.string(),
-  /** The worktree's branch in the sandbox; null if it does not exist there. */
+  /** The worktree's branch head; null if the branch does not exist (yet). */
   head: z.string().nullable(),
   /** The checked-out branch, if it is not the worktree's. */
   otherBranch: z.string().nullable(),
@@ -98,7 +99,7 @@ export const SandboxGit = z.object({
   untracked: z.number().int().nonnegative(),
   merged: z.boolean(),
 });
-export type SandboxGit = z.infer<typeof SandboxGit>;
+export type GitState = z.infer<typeof GitState>;
 
 export const Sandbox = z.object({
   id: z.string(),
@@ -108,8 +109,8 @@ export const Sandbox = z.object({
   /** The sandbox's default (non-root) user; Claude runs as this user. */
   guestUser: z.string().nullable(),
   isolation: IsolationReport.nullable(),
-  /** Isolated worktrees: the clone's last known state. Null for mounted ones. */
-  git: SandboxGit.nullable(),
+  /** The worktree's last known git state (kept here: the sandbox record is per worktree). */
+  git: GitState.nullable(),
   createdAt: z.string(),
 });
 export type Sandbox = z.infer<typeof Sandbox>;

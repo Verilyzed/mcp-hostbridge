@@ -19,6 +19,8 @@ import type {
   WorktreeRepository,
 } from '../ports/repositories';
 import type { SecretStore } from '../ports/secret-store';
+import type { FeatureHealth } from '../domain/host-feature';
+import type { GitHubRepo, NewPullRequest, PullRequest, PullRequestCheck, PullRequestPort } from '../ports/pull-requests';
 import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 /** In-memory fakes for every non-provider port. Used by tests and dev mode. */
@@ -244,7 +246,8 @@ export class FakeGit implements GitPort {
   /** Remote-tracking branches, e.g. `origin/feature/x`. */
   remoteBranches: { remote: string; branch: string }[] = [];
   readonly calls: string[] = [];
-  inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null };
+  inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null, head: 'c'.repeat(40), ahead: 0, behind: 0 };
+  remoteUrlValue = 'git@github.com:acme/shop.git';
   failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote' | 'inspect', string>> = {};
 
   addRepo(topLevel: string, branches: string[] = ['main']) {
@@ -344,6 +347,7 @@ export class FakeGit implements GitPort {
     if (this.fetchFails) throw new Error(this.fetchFails);
   }
   async listRefs(_repo: string, prefix: string) {
+    if (prefix === 'refs/tags/') return [];
     if (prefix === 'refs/remotes/') {
       return this.remoteBranches.map((b) => {
         const ref = `refs/remotes/${b.remote}/${b.branch}`;
@@ -366,9 +370,12 @@ export class FakeGit implements GitPort {
     this.commits.add(this.bundleHead);
     return this.bundleHead;
   }
-  async pushRef(_repo: string, remote: string, from: string, branch: string): Promise<PushOutcome> {
-    this.calls.push(`push ${remote} ${from.slice(0, 7)}:${branch}`);
-    const outcome = this.pushOutcome ?? { ok: true as const, sha: from };
+  async remoteUrl(_repo: string, _remote: string) {
+    return this.remoteUrlValue;
+  }
+  async pushRef(_repo: string, remote: string, from: string, branch: string, opts: { setUpstream?: boolean } = {}): Promise<PushOutcome> {
+    this.calls.push(`push ${remote} ${from.startsWith('refs/') ? from : from.slice(0, 7)}:${branch}${opts.setUpstream ? ' -u' : ''}`);
+    const outcome = this.pushOutcome ?? { ok: true as const, sha: from.startsWith('refs/') ? this.bundleHead : from };
     if (outcome.ok) {
       if (!this.remoteBranches.some((b) => b.remote === remote && b.branch === branch)) this.remoteBranches.push({ remote, branch });
       this.refShas.set(`refs/remotes/${remote}/${branch}`, outcome.sha);
@@ -468,3 +475,46 @@ export class InMemoryRequests implements CommandRequestRepository {
     return [...this.rows.values()].filter((r) => r.worktreeId === worktreeId && r.createdAt >= sinceIso).length;
   }
 }
+
+/** GitHub in memory: pull requests per `owner/name`, newest last. */
+export class FakePullRequests implements PullRequestPort {
+  readonly prs: (PullRequest & { repo: string })[] = [];
+  readonly checksOf = new Map<number, PullRequestCheck[]>();
+  readonly calls: string[] = [];
+  healthValue: FeatureHealth = { ok: true, detail: 'gh is logged in' };
+  async health(host: string) {
+    this.calls.push(`health ${host}`);
+    return this.healthValue;
+  }
+  async findForBranch(repo: GitHubRepo, branch: string) {
+    const hit = [...this.prs].reverse().find((p) => p.repo === `${repo.owner}/${repo.name}` && p.head === branch);
+    return hit ? strip(hit) : null;
+  }
+  async create(repo: GitHubRepo, pr: NewPullRequest) {
+    this.calls.push(`create ${repo.owner}/${repo.name} ${pr.head}->${pr.base}${pr.draft ? ' draft' : ''}: ${pr.title}`);
+    const number = this.prs.length + 1;
+    const created: PullRequest & { repo: string } = {
+      repo: `${repo.owner}/${repo.name}`,
+      number,
+      url: `https://${repo.host}/${repo.owner}/${repo.name}/pull/${number}`,
+      title: pr.title,
+      state: 'open',
+      draft: pr.draft,
+      base: pr.base,
+      head: pr.head,
+      reviewDecision: null,
+      reviews: [],
+      comments: [],
+    };
+    this.prs.push(created);
+    return strip(created);
+  }
+  async checks(_repo: GitHubRepo, number: number) {
+    return this.checksOf.get(number) ?? [];
+  }
+  async comment(_repo: GitHubRepo, number: number, body: string) {
+    this.calls.push(`comment #${number}: ${body}`);
+    this.prs.find((p) => p.number === number)?.comments.push({ author: 'me', body });
+  }
+}
+const strip = ({ repo: _, ...pr }: PullRequest & { repo: string }): PullRequest => JSON.parse(JSON.stringify(pr));

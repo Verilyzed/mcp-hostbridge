@@ -1,4 +1,4 @@
-import { type CommandSpec, type ParamSpec, parseCommandSpec } from '../domain/palette';
+import { parseCommandSpec, type CommandSpec, type ParamSpec, RESERVED_TOOL_NAMES, RETIRED_PALETTES } from '../domain/palette';
 import { PROJECT_COMMANDS } from '../domain/project-config';
 import type { Project } from '../domain/project';
 import { type EffectiveCommand } from '../policy/command-policy';
@@ -16,12 +16,21 @@ export async function resolveCommands(deps: CoreDeps, project: Project): Promise
   const problems: string[] = [];
   const taken = new Map<string, string>();
   for (const ref of project.config.palettes) {
+    const retired = RETIRED_PALETTES[ref.id];
+    if (retired) {
+      problems.push(`Palette ${ref.id} is retired: ${retired}. Uninstall it from this project.`);
+      continue;
+    }
     const stored = await deps.palettes.get(ref.id, ref.version);
     if (!stored) {
       problems.push(`Palette ${ref.id}@${ref.version} is not in the library; import it to use its commands`);
       continue;
     }
     for (const spec of stored.palette.commands) {
+      if ((RESERVED_TOOL_NAMES as readonly string[]).includes(spec.id)) {
+        problems.push(`Command ${spec.id} from ${ref.id} is ignored: HostBridge itself provides ${spec.id}`);
+        continue;
+      }
       const owner = taken.get(spec.id);
       if (owner) {
         problems.push(`Command ${spec.id} from ${ref.id} is ignored: ${owner} already provides it`);

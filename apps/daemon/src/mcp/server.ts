@@ -12,7 +12,7 @@ export function toolError(error: DomainError): CallToolResult {
   const hints: Partial<Record<DomainError['code'], string>> = {
     CommandNotAllowed: 'Call list_commands to see what this project allows.',
     ApprovalDenied: 'Do not retry the same command unless the user asks you to.',
-    WrongMode: 'This worktree is mounted: use the git-host palette commands (list_commands) instead.',
+    FeatureUnavailable: 'Tell the user; they can change it in HostBridge (Host features on the project page).',
     SandboxNotRunning: 'Ask the user to start the sandbox in HostBridge.',
     InvalidArguments: 'Check the command input schema from list_commands (or the request_command format).',
     RequestLimit: 'Wait for the user, or ask them directly in the conversation.',
@@ -95,23 +95,9 @@ const BUILTIN_TOOLS = [
   },
 ];
 
-/** Isolated worktrees: no host commands; git with the host's credentials instead. */
-const GIT_TOOLS = [
-  {
-    name: 'git_fetch',
-    description:
-      "Update origin/* in /workspace from the remote. This sandbox has no git credentials; HostBridge fetches on the user's Mac and sends the commits in. Runs without asking. Merge or rebase yourself afterwards.",
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'git_push',
-    description:
-      "Push this worktree's branch (commit first) to origin with the user's credentials. Waits for the user to approve. Only this branch, never forced: if it is rejected, run git_fetch, rebase onto origin/<branch> and push again. Plain `git push` does not work here.",
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-];
-
-const CONFIG_TOOL = BUILTIN_TOOLS.find((t) => t.name === 'get_project_config');
+const CONFIG_TOOL = BUILTIN_TOOLS.filter((t) => t.name === 'get_project_config');
+/** Host commands: mounted worktrees only. */
+const COMMAND_TOOLS = BUILTIN_TOOLS.filter((t) => t.name !== 'get_project_config');
 
 /** One MCP server per connection; `ctx` comes from the channel, never from the agent. */
 export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
@@ -120,23 +106,22 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
     {
       capabilities: { tools: { listChanged: true } },
       instructions:
-        'HostBridge connects this sandbox to the host. Mounted worktrees: a fixed set of approved host commands (list_commands). Isolated worktrees: git_fetch and git_push instead. get_project_config says which applies. Never try to reach the host any other way.',
+        "HostBridge connects this sandbox to the user's Mac. Host features (git_fetch, git_push, pull requests) work with the user's credentials, which this sandbox never gets. Mounted worktrees also have approved host commands (list_commands); isolated ones do not. Never try to reach the host any other way.",
     },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
     const config = await uc.agentProjectConfig(ctx);
-    if (config.ok && config.value.mode === 'isolated') return { tools: [...GIT_TOOLS, ...(CONFIG_TOOL ? [CONFIG_TOOL] : [])] };
-    const commands = await uc.listAgentCommands(ctx);
-    const perCommand =
-      config.ok && config.value.commandTools
-        ? commands.map((c) => ({
-            name: c.id,
-            description: `${c.description} (host command, ${c.policy.decision === 'ask' ? 'asks the user first' : 'runs without asking'})`,
-            inputSchema: c.inputSchema,
-          }))
-        : [];
-    return { tools: [...BUILTIN_TOOLS, ...perCommand] };
+    const features = await uc.listAgentFeatureTools(ctx);
+    if (!config.ok || config.value.mode === 'isolated') return { tools: [...features, ...CONFIG_TOOL] };
+    const perCommand = config.value.commandTools
+      ? (await uc.listAgentCommands(ctx)).map((c) => ({
+          name: c.id,
+          description: `${c.description} (host command, ${c.policy.decision === 'ask' ? 'asks the user first' : 'runs without asking'})`,
+          inputSchema: c.inputSchema,
+        }))
+      : [];
+    return { tools: [...COMMAND_TOOLS, ...perCommand, ...features, ...CONFIG_TOOL] };
   });
 
   const run = async (command: string, args: Record<string, unknown>) => {
@@ -180,19 +165,15 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
         const { result, ...about } = r.value;
         return text({ ...about, ...result }, result.exitCode !== 0);
       }
-      case 'git_fetch': {
-        const r = await uc.agentGitFetch(ctx);
-        return r.ok ? text(r.value) : toolError(r.error);
-      }
-      case 'git_push': {
-        const r = await uc.agentGitPush(ctx);
-        return r.ok ? text(r.value) : toolError(r.error);
-      }
       case 'get_project_config': {
         const r = await uc.agentProjectConfig(ctx);
         return r.ok ? text(r.value) : toolError(r.error);
       }
       default: {
+        if (uc.isFeatureTool(name)) {
+          const r = await uc.callFeatureTool(ctx, name, args);
+          return r.ok ? text(r.value) : toolError(r.error);
+        }
         const config = await uc.agentProjectConfig(ctx);
         if (config.ok && config.value.commandTools) return run(name, args);
         return text(`Unknown tool ${name}`, true);

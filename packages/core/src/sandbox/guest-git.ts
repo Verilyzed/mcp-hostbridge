@@ -10,7 +10,8 @@
 export const SANDBOX_ORIGIN_URL = 'hostbridge://origin';
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const REMOTE_REF = /^refs\/remotes\/[A-Za-z0-9._-]+\/[A-Za-z0-9._/-]+$/;
+/** Refs the host keeps in sync in the sandbox: remote-tracking branches and tags. */
+const SYNCED_REF = /^refs\/(remotes\/[A-Za-z0-9._-]+|tags)\/[A-Za-z0-9._/-]+$/;
 
 /** How the worktree's branch starts in the sandbox; same rules as `git worktree add` on the host. */
 export type BranchStart =
@@ -48,7 +49,7 @@ if [ -n "$email" ]; then git config user.email "$email"; fi
 git config remote.origin.url ${SANDBOX_ORIGIN_URL}
 git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
 if [ -s "$tmp" ]; then
-  git fetch -q --no-tags --no-write-fetch-head "$tmp" '+refs/remotes/*:refs/remotes/*' '+refs/heads/*:refs/heads/*'
+  git fetch -q --no-tags --no-write-fetch-head "$tmp" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*' '+refs/heads/*:refs/heads/*'
 fi
 case "$how" in
   existing) git checkout -q "$branch" ;;
@@ -98,7 +99,7 @@ if git rev-parse -q --verify "refs/heads/$b" >/dev/null; then
     && git merge-base --is-ancestor "refs/heads/$b" "refs/remotes/origin/$main"; then echo "merged=yes"; else echo "merged=no"; fi
 fi
 git status --porcelain=v1 --untracked-files=all 2>/dev/null | head -n 500 | sed 's/^/file=/'
-git for-each-ref --format='remote=%(objectname) %(refname)' refs/remotes
+git for-each-ref --format='ref=%(objectname) %(refname)' refs/remotes refs/tags
 echo "end=v1"
 `;
 
@@ -128,8 +129,8 @@ export interface SandboxGitStatus {
   /** Changed tracked files, as `XY path`. */
   uncommitted: string[];
   untracked: string[];
-  /** The sandbox's remote-tracking refs, to send only what it lacks. */
-  remotes: { ref: string; sha: string }[];
+  /** The sandbox's remote-tracking refs and tags, to send only what it lacks. */
+  refs: { ref: string; sha: string }[];
 }
 
 const count = (v: string | undefined) => {
@@ -153,7 +154,7 @@ export function parseSandboxGitStatus(stdout: string): SandboxGitStatus | null {
     merged: false,
     uncommitted: [],
     untracked: [],
-    remotes: [],
+    refs: [],
   };
   for (const line of lines) {
     const eq = line.indexOf('=');
@@ -163,9 +164,9 @@ export function parseSandboxGitStatus(stdout: string): SandboxGitStatus | null {
     if (key === 'file') {
       if (value.startsWith('?? ')) status.untracked.push(value.slice(3));
       else if (value.length > 3) status.uncommitted.push(`${value.slice(0, 2).trim()} ${value.slice(3)}`);
-    } else if (key === 'remote') {
+    } else if (key === 'ref') {
       const [sha, ref] = value.split(' ');
-      if (sha && ref && SHA.test(sha) && REMOTE_REF.test(ref) && !ref.endsWith('/HEAD')) status.remotes.push({ ref, sha });
+      if (sha && ref && SHA.test(sha) && isSyncedRef(ref)) status.refs.push({ ref, sha });
     } else if (!one.has(key)) one.set(key, value.trim());
   }
   status.workspace = one.get('workspace') === 'ok';
@@ -199,7 +200,7 @@ tmp=$(mktemp /tmp/hb-fetch.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 if [ -s "$tmp" ]; then
-  git fetch -q --no-tags --no-write-fetch-head "$tmp" '+refs/remotes/*:refs/remotes/*'
+  git fetch -q --no-tags --no-write-fetch-head "$tmp" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*'
 fi
 printf '%s' "$2" | git update-ref --stdin
 b="$3"
@@ -210,17 +211,17 @@ fi
 echo "fetch=done"
 `;
 
-/** One change to the sandbox's remote-tracking refs. */
+/** One change to the sandbox's remote-tracking refs or tags. */
 export type RefUpdate = { ref: string; sha: string } | { ref: string; delete: true };
 
 /**
  * Runs as the sandbox's user with a bundle (possibly empty) on stdin: fetches
- * it, then sets the remote-tracking refs exactly as listed, and gives the
+ * it, then sets the remote-tracking refs and tags exactly as listed, and gives the
  * branch an upstream once `origin/<branch>` exists.
  */
 export function fetchInArgv(workspace: string, updates: readonly RefUpdate[], branch: string): string[] {
   const lines = updates.map((u) => {
-    if (!REMOTE_REF.test(u.ref)) throw new Error(`not a remote-tracking ref: ${u.ref}`);
+    if (!isSyncedRef(u.ref)) throw new Error(`not a remote-tracking ref or tag: ${u.ref}`);
     if ('delete' in u) return `delete ${u.ref}\n`;
     if (!SHA.test(u.sha)) throw new Error(`not a commit id: ${u.sha}`);
     return `update ${u.ref} ${u.sha}\n`;
@@ -230,5 +231,7 @@ export function fetchInArgv(workspace: string, updates: readonly RefUpdate[], br
 
 /** True when `sha` is a full commit id. */
 export const isCommitId = (sha: string) => SHA.test(sha);
-/** True when `ref` is a plain remote-tracking ref (`refs/remotes/<remote>/<branch>`). */
-export const isRemoteRef = (ref: string) => REMOTE_REF.test(ref) && !ref.endsWith('/HEAD');
+/** True for `refs/remotes/<remote>/<branch>` (not `…/HEAD`) and `refs/tags/<tag>`. */
+export function isSyncedRef(ref: string): boolean {
+  return SYNCED_REF.test(ref) && !ref.includes('..') && !(ref.startsWith('refs/remotes/') && ref.endsWith('/HEAD'));
+}

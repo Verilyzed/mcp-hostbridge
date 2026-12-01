@@ -97,7 +97,7 @@ describe('detectStack', () => {
   it('suggests palettes and packages from top-level files', () => {
     const info = detectStack(['package.json', 'compose.yaml', '.git', 'App.xcodeproj', 'pyproject.toml']);
     expect(info.stacks).toEqual(['node', 'python', 'xcode', 'docker-compose', 'git']);
-    expect(info.suggestedPalettes).toEqual(['ios-dev', 'docker-compose', 'git-host']);
+    expect(info.suggestedPalettes).toEqual(['ios-dev', 'docker-compose']);
     expect(info.aptPackages).toContain('python3');
   });
 });
