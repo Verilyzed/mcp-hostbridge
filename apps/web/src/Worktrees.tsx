@@ -1,10 +1,11 @@
-import { type BaseBranch, branchNameProblem, type ProjectView, type WorktreeView } from '@hostbridge/core';
+import { type BaseBranch, type BranchSuggestion, branchNameProblem, type ProjectView, type WorktreeView } from '@hostbridge/core';
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
 import { useStored } from './storage';
 import { Chip, ConfirmButton, CopyText, ErrorText, Highlight, time, useCopy } from './ui';
 import {
+  branchMatches,
   EMPTY_FILTER,
   filterWorktrees,
   foldedByDefault,
@@ -44,7 +45,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   const search = useRef<HTMLInputElement>(null);
 
   const create = useMutation({
-    mutationFn: ({ branch, base }: NewWorktreeInput) => api.createWorktree(p.id, branch, base),
+    mutationFn: ({ branch }: NewWorktreeInput) => api.createWorktree(p.id, branch),
     onSuccess: (wt) => {
       setFocus(wt.id);
       setFilter((f) => ({ ...f, query: '' }));
@@ -217,11 +218,32 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
 
 interface NewWorktreeInput {
   branch: string;
-  base?: BaseBranch | null;
 }
 
 const baseLabel = (b: BaseBranch) => (b.remote ? `${b.remote}/${b.branch}` : b.branch);
+/** Where a branch lives, as two fixed columns so the tags line up on every row. */
+function BranchWhere({ branch: b }: { branch: BranchSuggestion }) {
+  const [first, ...more] = b.remotes;
+  return (
+    <>
+      <span className="where-col">{b.local && <span className="tag tag-local">local</span>}</span>
+      <span className="where-col">
+        {first && (
+          <span className="tag tag-remote" title={b.remotes.join(', ')}>
+            {first}
+            {more.length > 0 && ` +${more.length}`}
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
 
+/**
+ * One field for the branch name, with matching branches listed under it.
+ * Picking one uses that branch; a name that matches none becomes a new branch
+ * (the daemon starts it from develop when the repo has one).
+ */
 function NewWorktree({
   project: p,
   create,
@@ -232,87 +254,108 @@ function NewWorktree({
   onShow: (worktreeId: string) => void;
 }) {
   const [branch, setBranch] = useState('');
-  // JSON of a BaseBranch; '' means the default branch.
-  const [base, setBase] = useState('');
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
   const [wanted, setWanted] = useState(false);
   const overview = useQuery({ queryKey: ['branches', p.id], queryFn: () => api.branches(p.id), enabled: wanted, staleTime: 30_000 });
   const branches = overview.data?.branches ?? [];
   const name = branch.trim();
+  const matches = branchMatches(branches, branch);
+  const showList = open && matches.length > 0;
   const existing = name ? p.worktrees.find((w) => w.branch === name) : undefined;
   const known = name ? branches.find((b) => b.name === name) : undefined;
-  // An existing branch is checked out as it is; only a new name gets a base.
-  const isNew = !!name && !existing && !known;
-  const chosen = base ? (JSON.parse(base) as BaseBranch) : null;
-  const listId = `branches-${p.id}`;
-  const locals = branches.filter((b) => b.local);
-  const remotes = branches.flatMap((b) => b.remotes.map((remote) => ({ remote, branch: b.name })));
+  const problem = name ? branchNameProblem(name) : null;
+  const listId = `branch-options-${p.id}`;
+  const base = overview.data?.newBranchBase;
+
+  const choose = (b: BranchSuggestion) => {
+    setBranch(b.name);
+    setOpen(false);
+    setActive(-1);
+  };
+  const submit = () => {
+    if (!name || existing || problem) return;
+    create.mutate({ branch: name }, { onSuccess: () => setBranch('') });
+  };
+
   return (
     <div className="new-worktree">
       <form
         className="row wrap-row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!name || existing) return;
-          create.mutate(
-            { branch: name, base: isNew ? chosen : null },
-            {
-              onSuccess: () => {
-                setBranch('');
-                setBase('');
-              },
-            },
-          );
+          submit();
         }}
       >
-        <input
-          id="new-branch"
-          aria-label="Branch name for a new worktree"
-          placeholder="feature/JIRA-123-login"
-          list={listId}
-          value={branch}
-          onFocus={() => setWanted(true)}
-          onChange={(e) => setBranch(e.target.value)}
-          spellCheck={false}
-          autoComplete="off"
-        />
-        <datalist id={listId}>
-          {branches
-            .filter((b) => !b.checkedOut)
-            .map((b) => (
-              <option key={b.name} value={b.name}>
-                {b.local ? (b.remotes[0] ? `local, also on ${b.remotes[0]}` : 'local branch') : `on ${b.remotes[0]}`}
-              </option>
-            ))}
-        </datalist>
-        <select
-          id={`new-branch-base-${p.id}`}
-          aria-label="Start the new branch from"
-          title={known ? `${name} already exists; it is checked out as it is` : 'What the new branch starts from'}
-          value={isNew || !name ? base : ''}
-          disabled={!!name && !isNew}
-          onFocus={() => setWanted(true)}
-          onChange={(e) => setBase(e.target.value)}
-        >
-          <option value="">Based on {overview.data?.defaultBranch ?? 'the default branch'}</option>
-          {locals.length > 0 && (
-            <optgroup label="Local branches">
-              {locals.map((b) => (
-                <option key={`l:${b.name}`} value={JSON.stringify({ remote: null, branch: b.name })}>
-                  Based on {b.name}
-                </option>
+        <div className="combo">
+          <input
+            id="new-branch"
+            role="combobox"
+            aria-label="Branch for a new worktree: pick one or type a new name"
+            aria-autocomplete="list"
+            aria-expanded={showList}
+            aria-controls={listId}
+            aria-activedescendant={showList && active >= 0 ? `${listId}-${active}` : undefined}
+            placeholder="Branch, or a new name"
+            value={branch}
+            onFocus={() => {
+              setWanted(true);
+              setOpen(true);
+            }}
+            onBlur={() => setOpen(false)}
+            onChange={(e) => {
+              setBranch(e.target.value);
+              setOpen(true);
+              setActive(-1);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setOpen(true);
+                setActive((i) => Math.min(i + 1, matches.length - 1));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActive((i) => Math.max(i - 1, -1));
+              } else if (e.key === 'Enter' && showList && active >= 0) {
+                e.preventDefault();
+                const b = matches[active];
+                if (b) choose(b);
+              } else if (e.key === 'Escape') {
+                if (showList) setOpen(false);
+                else setBranch('');
+              }
+            }}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          {showList && (
+            <ul id={listId} role="listbox" className="combo-list" aria-label="Branches">
+              {matches.map((b, i) => (
+                <li
+                  key={b.name}
+                  id={`${listId}-${i}`}
+                  role="option"
+                  aria-selected={i === active}
+                  className={i === active ? 'active' : undefined}
+                  // mousedown, not click: picking must not blur the field first
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    choose(b);
+                  }}
+                  onMouseEnter={() => setActive(i)}
+                >
+                  <code className="branch-name" title={b.name}>
+                    <Highlight text={b.name} query={branch} />
+                  </code>
+                  <BranchWhere branch={b} />
+                </li>
               ))}
-            </optgroup>
+              <li className="combo-help" role="presentation" aria-hidden="true">
+                <kbd>↑</kbd> <kbd>↓</kbd> choose · <kbd>Enter</kbd> use · <kbd>Esc</kbd> close
+              </li>
+            </ul>
           )}
-          {remotes.length > 0 && (
-            <optgroup label="Remote branches">
-              {remotes.map((r) => (
-                <option key={`r:${r.remote}/${r.branch}`} value={JSON.stringify(r)}>
-                  Based on {r.remote}/{r.branch}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
+        </div>
         {existing ? (
           <button
             type="button"
@@ -325,22 +368,28 @@ function NewWorktree({
             Show its worktree
           </button>
         ) : (
-          <button type="submit" className="primary" disabled={!name || create.isPending}>
+          <button type="submit" className="primary" disabled={!name || !!problem || create.isPending}>
             {create.isPending ? 'Creating…' : 'New worktree + sandbox'}
           </button>
         )}
       </form>
-      {existing && <p className="muted small">{name} already has a worktree.</p>}
-      {!existing && known && (
-        <p className="muted small">
-          {known.checkedOut
-            ? `${name} is checked out in another folder (often the main folder); git allows it only once.`
-            : known.local
-              ? `Checks out the existing local branch ${name}.`
-              : `Checks out ${known.remotes[0]}/${name} and tracks it.`}
-        </p>
-      )}
-      {isNew && chosen && <p className="muted small">New branch {name}, starting from {baseLabel(chosen)}.</p>}
+      <p className="muted small" aria-live="polite">
+        {!name
+          ? ''
+          : existing
+            ? `${name} already has a worktree.`
+            : problem
+              ? <span className="error">{problem}</span>
+              : known?.checkedOut
+                ? `${name} is checked out in another folder (often the main folder); git allows a branch there only once.`
+                : known?.local
+                  ? `Uses the existing branch ${name}.`
+                  : known
+                    ? `Uses ${known.remotes[0]}/${name} and tracks it.`
+                    : overview.data
+                      ? `New branch ${name}, based on ${base ? baseLabel(base) : (overview.data.defaultBranch ?? 'the default branch')}.`
+                      : `New branch ${name}.`}
+      </p>
     </div>
   );
 }

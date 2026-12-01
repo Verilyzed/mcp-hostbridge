@@ -1,4 +1,4 @@
-import type { CommandRun, ProjectView, WorktreeView } from '@hostbridge/core';
+import type { BranchSuggestion, CommandRun, ProjectView, WorktreeView } from '@hostbridge/core';
 
 /** Pure list logic for the worktree list, the projects list, ⌘K and the audit log. No React. */
 
@@ -183,4 +183,21 @@ export function filterRuns(runs: CommandRun[], f: RunFilter): CommandRun[] {
       (!f.outcome || runOutcome(r) === f.outcome) &&
       (!f.text.trim() || matchesText(`${r.commandId} ${r.argv.join(' ')} ${r.branch ?? ''}`, f.text)),
   );
+}
+
+/**
+ * Branches for the completion list under the new-worktree field: ones that can
+ * get a worktree (not checked out anywhere), matching every typed word, names
+ * that start with the text first. Empty text lists all (local first).
+ */
+export function branchMatches(branches: BranchSuggestion[], text: string, limit = 50): BranchSuggestion[] {
+  const q = text.trim().toLowerCase();
+  const free = branches.filter((b) => !b.checkedOut);
+  if (!q) return free.slice(0, limit);
+  return free
+    .filter((b) => matchesText(b.name, q))
+    .map((b) => ({ b, score: b.name.toLowerCase() === q ? 0 : b.name.toLowerCase().startsWith(q) ? 1 : 2 }))
+    .sort((x, y) => x.score - y.score || Number(y.b.local) - Number(x.b.local) || x.b.name.localeCompare(y.b.name))
+    .slice(0, limit)
+    .map((x) => x.b);
 }

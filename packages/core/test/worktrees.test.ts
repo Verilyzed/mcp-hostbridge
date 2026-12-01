@@ -58,6 +58,30 @@ describe('createWorktree', () => {
     expect(h.git.calls[0]).toBe('add /Users/dev/shop.worktrees/MEA-12-login MEA-12-login (tracks origin/MEA-12-login)');
   });
 
+  it('starts a new branch from develop when the repo has one: local first, else origin/develop', async () => {
+    const h = harness();
+    h.git.addRepo('/Users/dev/shop', ['main', 'develop', 'existing']);
+    const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
+    await h.tasks.idle();
+    const id = added.ok ? added.value.id : '';
+    h.git.remoteBranches = [{ remote: 'origin', branch: 'develop' }];
+    const fresh = await h.uc.createWorktree(id, 'MEA-5');
+    const existing = await h.uc.createWorktree(id, 'existing');
+    await h.tasks.idle();
+    expect(fresh.ok && fresh.value.baseBranch).toEqual({ remote: null, branch: 'develop' });
+    expect(existing.ok && existing.value.baseBranch).toBeNull();
+    expect(h.git.calls).toEqual([
+      'add /Users/dev/shop.worktrees/MEA-5 MEA-5 (new from refs/heads/develop)',
+      'add /Users/dev/shop.worktrees/existing existing',
+    ]);
+    const overview = await h.uc.branchSuggestions(id);
+    expect(overview.ok && overview.value.newBranchBase).toEqual({ remote: null, branch: 'develop' });
+
+    h.git.repos.get('/Users/dev/shop')?.branches.delete('develop');
+    const fromRemote = await h.uc.createWorktree(id, 'MEA-6');
+    expect(fromRemote.ok && fromRemote.value.baseBranch).toEqual({ remote: 'origin', branch: 'develop' });
+  });
+
   it('starts a new branch from a chosen local or remote base', async () => {
     const h = await project();
     h.git.remoteBranches = [{ remote: 'origin', branch: 'release/2' }];
@@ -145,6 +169,7 @@ describe('branchSuggestions', () => {
     const r = await h.uc.branchSuggestions(h.projectId);
     expect(r.ok && r.value).toEqual({
       defaultBranch: 'main',
+      newBranchBase: null,
       branches: [
         { name: 'existing', local: true, remotes: ['origin'], checkedOut: false },
         { name: 'feature/login', local: true, remotes: [], checkedOut: true },

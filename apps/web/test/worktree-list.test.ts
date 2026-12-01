@@ -1,6 +1,7 @@
 import type { CommandRun, ProjectView, WorktreeView } from '@hostbridge/core';
 import { describe, expect, it } from 'vitest';
 import {
+  branchMatches,
   EMPTY_FILTER,
   EMPTY_RUN_FILTER,
   deepLink,
@@ -169,5 +170,16 @@ describe('audit log filter', () => {
     expect(filterRuns(runs, { ...EMPTY_RUN_FILTER, outcome: 'failed' }).map((r) => r.id)).toEqual(['exit1']);
     expect(filterRuns(runs, { ...EMPTY_RUN_FILTER, text: 'build apk' }).map((r) => r.id)).toEqual(['ok', 'exit1', 'denied']);
     expect(filterRuns(runs, { ...EMPTY_RUN_FILTER, commandId: 'npm_test', text: 'MEA-2' }).map((r) => r.id)).toEqual(['other']);
+  });
+});
+
+describe('branch completion', () => {
+  const b = (name: string, local: boolean, checkedOut = false) => ({ name, local, remotes: local ? [] : ['origin'], checkedOut });
+  const branches = [b('develop', true, true), b('feature/MEA-12-login', true), b('MEA-12', false), b('MEA-120-pay', true), b('release/2', false)];
+  it('hides checked-out branches and puts names starting with the text first', () => {
+    expect(branchMatches(branches, 'mea-12').map((x) => x.name)).toEqual(['MEA-12', 'MEA-120-pay', 'feature/MEA-12-login']);
+    expect(branchMatches(branches, 'dev')).toEqual([]);
+    expect(branchMatches(branches, '').map((x) => x.name)).toEqual(['feature/MEA-12-login', 'MEA-12', 'MEA-120-pay', 'release/2']);
+    expect(branchMatches(branches, '', 2)).toHaveLength(2);
   });
 });

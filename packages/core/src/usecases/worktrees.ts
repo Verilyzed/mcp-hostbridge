@@ -4,7 +4,7 @@ import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { claudeLaunchArgv } from '../sandbox/bootstrap';
 import type { WorktreeView } from '../domain/views';
 import { BaseBranch, branchNameProblem, branchSlug, type Worktree } from '../domain/worktree';
-import type { WorktreeInspection } from '../ports/git';
+import type { BranchList, WorktreeInspection } from '../ports/git';
 import type { CoreDeps } from './deps';
 import { runIsolationCheck } from './isolation';
 import { provisionWorktree } from './provision-worktree';
@@ -37,10 +37,22 @@ export interface BranchSuggestion {
 
 export interface BranchOverview {
   defaultBranch: string | null;
+  /** What a new branch starts from when none is given; null: the default branch. */
+  newBranchBase: BaseBranch | null;
   branches: BranchSuggestion[];
 }
 
 const MAX_SUGGESTIONS = 1000;
+/** New branches start from this branch when the repository has it (git-flow style). */
+export const NEW_BRANCH_BASE = 'develop';
+
+/** Local `develop`, else `origin/develop` (else any remote's), else null for the default branch. */
+export function defaultBase(known: BranchList): BaseBranch | null {
+  if (known.local.includes(NEW_BRANCH_BASE)) return { remote: null, branch: NEW_BRANCH_BASE };
+  const remote = known.remote.filter((r) => r.branch === NEW_BRANCH_BASE);
+  const pick = remote.find((r) => r.remote === 'origin') ?? remote[0];
+  return pick ? { remote: pick.remote, branch: NEW_BRANCH_BASE } : null;
+}
 
 export interface DeleteOptions {
   deleteBranch: boolean;
@@ -94,13 +106,15 @@ export function worktreeUseCases(deps: CoreDeps) {
       }
       if (!deps.provider.capabilities().exclusiveMounts) return err(errors.providerNotIsolating(deps.provider.id));
 
-      // Optional: what a new branch starts from (else the default branch).
-      let baseBranch: BaseBranch | null = null;
+      // What a new branch starts from: the given base, else develop if the repo has it, else the default branch.
+      // An existing branch (local or remote) is checked out as it is.
+      const known = await deps.git.listBranches(project.hostPath);
+      const isNew = !known.local.includes(branch) && !known.remote.some((r) => r.branch === branch);
+      let baseBranch: BaseBranch | null = isNew ? defaultBase(known) : null;
       if (rawBase !== undefined && rawBase !== null) {
         const parsed = BaseBranch.safeParse(rawBase);
         if (!parsed.success) return err(errors.invalidArguments([{ path: 'base', message: 'must be { remote: string | null, branch: string }' }]));
-        const known = await deps.git.listBranches(project.hostPath);
-        if (known.local.includes(branch) || known.remote.some((r) => r.branch === branch)) {
+        if (!isNew) {
           return err(
             errors.invalidArguments([{ path: 'base', message: `${branch} already exists and is checked out as it is; a base only applies to a new branch` }]),
           );
@@ -171,7 +185,7 @@ export function worktreeUseCases(deps: CoreDeps) {
       const list = [...byName.values()]
         .filter((b) => !branchNameProblem(b.name))
         .sort((a, b) => Number(b.local) - Number(a.local) || a.name.localeCompare(b.name));
-      return ok({ defaultBranch: repo?.defaultBranch ?? null, branches: list.slice(0, MAX_SUGGESTIONS) });
+      return ok({ defaultBranch: repo?.defaultBranch ?? null, newBranchBase: defaultBase(branches), branches: list.slice(0, MAX_SUGGESTIONS) });
     },
 
     /** What deleting would lose; shown before the user confirms. */
