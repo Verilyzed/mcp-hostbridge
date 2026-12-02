@@ -13,7 +13,7 @@ export default defineConfig({
       {
         test: {
           name: 'integration',
-          include: ['packages/**/test/**/*.integration.test.ts'],
+          include: ['packages/**/test/**/*.integration.test.ts', 'apps/daemon/test/**/*.integration.test.ts'],
           testTimeout: 300_000,
           hookTimeout: 300_000,
         },

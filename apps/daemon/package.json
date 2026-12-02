@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "@hostbridge/core": "workspace:*",
+    "@hostbridge/provider-contract": "workspace:*",
     "drizzle-kit": "^0.31.11"
   }
 }

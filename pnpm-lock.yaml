@@ -66,6 +66,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@hostbridge/provider-contract':
+        specifier: workspace:*
+        version: link:../../packages/providers/contract
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11
@@ -158,10 +161,6 @@ importers:
       zod:
         specifier: ^4.6.7
         version: 4.6.7
-    devDependencies:
-      '@hostbridge/provider-contract':
-        specifier: workspace:*
-        version: link:../contract
 
 packages:
 
