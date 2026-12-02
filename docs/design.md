@@ -423,6 +423,34 @@ The agent builds and tests inside the sandbox in both modes (in isolated mode it
 
 **UI:** a *Tools* panel on the project page (detected tools and versions, template state, *Rebuild template*), the new steps in the provisioning list, and the setup log on the worktree card.
 
+**Research notes (ideas, not decided or scheduled yet)**
+
+*Cloning: what to clone.*
+
+| Option | Assessment |
+| --- | --- |
+| Clone a sandbox that is already in use (it has the tools) | Rejected as the default: the agent ran in it and may have changed shell profiles, `~/.local` tools, global packages, Claude/MCP config or git templates; a clone would carry a compromise into every later ticket, along with old state (previous `/workspace`, Claude history). At most later as an explicit *Fork this sandbox* action with a warning |
+| **A template HostBridge builds itself** (recommended) | Bootstrap and tools only; no agent and no project code ever ran in it (only the version files are copied in). As fast as cloning a used sandbox, as clean as a new one |
+
+- **Key templates by content, not by project:** image + bootstrap version + hash of the declared tool versions. Projects with the same toolchain share one template.
+- **Per branch:** the clone tops up what its branch declares differently (`tools.install`, mise installs only the difference), then runs the setup script; neither runs in the template.
+- **Rebuild** in the background when version files or the bootstrap change, and periodically (e.g. weekly) for system updates; delete templates nobody uses.
+- **Checks stay:** every clone runs the isolation probe (fails closed), so cloning never skips the proof.
+- **Warming dependency caches** (pub, Gradle, npm) in the template from the main branch's lockfiles would make the first `pub get` fast, but some tools run project code while fetching (npm install scripts, Gradle build scripts). Only possible where that can be switched off (`npm ci --ignore-scripts`, `dart pub get`); left out for now.
+- **To check on the Mac** (`orbctl clone` exists in OrbStack 2.2.5): does a clone of an `--isolated` machine stay isolated; can a clone get *different* mounts (mounted worktrees each need their own `/workspace`; if not, templates serve isolated sandboxes only and mounted ones use the download cache); is a clone copy-on-write; how long does it take compared with bootstrap + tool install.
+
+*Detection: how HostBridge knows which tools a project needs.* Three sources, later ones win:
+
+1. **Declared versions:** `.tool-versions` / `mise.toml`, `.fvmrc` / `.flutter-version`, `.nvmrc` / `.node-version` / `package.json` `engines.node`, `package.json` `packageManager` (e.g. `pnpm@9.12.0`), `.java-version` / `.sdkmanrc`, `.python-version` / `pyproject.toml` `requires-python`, `rust-toolchain.toml`, `go.mod`.
+2. **Stack detection** (today's, extended): `pubspec.yaml` with the Flutter SDK → Flutter (newest stable matching its `environment` constraint), without → Dart; `package.json` → Node (newest LTS matching `engines`, else current LTS) plus the package manager its lockfile implies; `android/` or `build.gradle(.kts)` → Java 17 (Android command-line tools only when asked for: large, and only needed to build Android in the sandbox); `pyproject.toml` / `requirements.txt` → Python (+ uv); `Cargo.toml`, `go.mod` → Rust, Go; `devcontainer.json` `features` as hints. Searched two to three folder levels deep (skipping `node_modules`, `build`, …) so monorepos (`app/`, `frontend/`) are found; ranges resolve to one version and show as *not pinned*.
+3. **The user:** a *Tools* panel lists each tool with its source and version (*pinned* / *assumed*); the user adds, removes or pins, saved in `.hostbridge/project.json` (shared with the team, reviewed like the rest of the file; harmless for the Mac, as the tools only run in sandboxes). Anything else goes into `.hostbridge/setup.sh`.
+
+Example (a Flutter app in `app/`): *Flutter 3.24.5 (from .fvmrc) · Java 17 (assumed: app/android) · Node 22 (assumed, not pinned)*.
+
+*Later idea:* a `request_tool` MCP call (like `request_command`): the agent asks for a missing tool, the user approves, it joins the project's tool list and the template.
+
+*Related (from phase 7):* no `sudo` for the sandbox user in isolated sandboxes (tools are installed as root by HostBridge, so the agent does not need it), which would also let HostBridge lock VS Code's machine settings in the sandbox.
+
 ## HostBridge MCP server
 
 The MCP server runs on the host inside the HostBridge daemon and is the only door from a VM to the host; every call is tied to one project and checked against that project's palettes.

@@ -573,7 +573,7 @@ function WorktreeCard({
             (facts.running ? (
               <ConfirmButton label="Stop" confirm="Stop the sandbox? Claude sessions in it end." tone="secondary" small disabled={stop.isPending} onConfirm={() => stop.mutate()} />
             ) : (
-              <button type="button" className="ghost small" disabled={start.isPending} onClick={() => start.mutate()}>
+              <button type="button" className="secondary small" disabled={start.isPending} onClick={() => start.mutate()}>
                 {start.isPending ? 'Starting…' : 'Start'}
               </button>
             ))}
