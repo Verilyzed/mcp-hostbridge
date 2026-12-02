@@ -19,6 +19,7 @@ import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import pino from 'pino';
 import { HostGit } from './adapters/git';
 import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
+import { loginShellPath, mergePaths } from './adapters/login-path';
 import { FsMarketplaceReader } from './adapters/marketplace';
 import { notifyApprovals } from './adapters/notifier';
 import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
@@ -57,6 +58,11 @@ async function main() {
 
   const runner = new NodeProcessRunner();
   const spawner = new NodeProcessSpawner();
+  // Host commands, git and gh find tools where the user's terminal does (launchd's PATH is minimal).
+  const loginPath =
+    config.commandPathFixed || !process.env.SHELL ? null : await loginShellPath(runner, { shell: process.env.SHELL, env: baseEnv() });
+  const commandPath = config.commandPathFixed ? config.commandPath : mergePaths(loginPath, config.commandPath);
+  logger.info({ commandPath, from: config.commandPathFixed ? 'HB_COMMAND_PATH' : loginPath ? 'login shell' : 'fallback' }, 'host command PATH');
   const guestPath = createRequire(import.meta.url).resolve('@hostbridge/guest/guest.js');
   const guestAgent = readFileSync(guestPath, 'utf8');
   // Dev-mode socket for the local relay; Unix socket paths must stay short.
@@ -80,7 +86,7 @@ async function main() {
       : new OrbStackProvider(runner, { orbctl: config.orbctl, env: baseEnv(), spawner });
 
   // git on the host needs the user's PATH and SSH agent (remote branch delete); nothing else.
-  const hostToolEnv: Record<string, string> = { ...baseEnv(), PATH: config.commandPath };
+  const hostToolEnv: Record<string, string> = { ...baseEnv(), PATH: commandPath };
   if (process.env.SSH_AUTH_SOCK) hostToolEnv.SSH_AUTH_SOCK = process.env.SSH_AUTH_SOCK;
 
   const { db, close } = await openDatabase(
@@ -118,7 +124,7 @@ async function main() {
     tasks,
     tempFiles: new DirTempFiles(join(config.home, 'tmp')),
     // gh needs the user's PATH and HOME (its login lives in ~/.config/gh); it runs in an empty folder.
-    pullRequests: new GhPullRequests(runner, { ...baseEnv(), PATH: config.commandPath }, ghWorkdir, config.gh),
+    pullRequests: new GhPullRequests(runner, { ...baseEnv(), PATH: commandPath }, ghWorkdir, config.gh),
     settings: {
       sandboxImage: config.sandboxImage,
       isolateNetwork: config.isolateNetwork,
@@ -126,7 +132,7 @@ async function main() {
       githubHosts: config.githubHosts,
       guestAgent,
       approvalTimeoutMs: config.approvalTimeoutMs,
-      host: { os: process.platform, path: config.commandPath, env: { ...process.env } },
+      host: { os: process.platform, path: commandPath, env: { ...process.env } },
     },
   };
   const useCases = createUseCases(deps);
@@ -148,7 +154,7 @@ async function main() {
     channels: () => supervisor.statuses(),
     signIn: new ClaudeSignIn({
       argv: setupTokenArgv(process.platform),
-      env: { ...baseEnv(), PATH: config.commandPath },
+      env: { ...baseEnv(), PATH: commandPath },
       save: (secret) => useCases.setClaudeLogin({ secret, kind: 'oauth' }),
     }),
     security: {

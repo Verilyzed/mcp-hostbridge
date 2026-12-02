@@ -181,13 +181,15 @@ export function createRunEngine(deps: CoreDeps) {
         maxOutputBytes: MAX_STORED,
       });
       const durationMs = deps.clock.now().getTime() - started;
+      const missing = r.exitCode === 127 && /ENOENT/.test(r.stderr) ? notOnPath(run.argv[0] ?? '', env.PATH ?? '') : null;
+      const stderr = missing ? `${r.stderr}${missing}\n` : r.stderr;
       await finishRun(run, {
-        status: r.exitCode === 127 && /ENOENT/.test(r.stderr) ? 'failed' : 'finished',
+        status: missing ? 'failed' : 'finished',
         exitCode: r.exitCode,
         stdout: r.stdout,
-        stderr: r.stderr,
+        stderr,
         truncated: r.truncated,
-        error: r.timedOut ? `timed out after ${cmd.spec.timeoutSec}s` : null,
+        error: missing ?? (r.timedOut ? `timed out after ${cmd.spec.timeoutSec}s` : null),
         finishedAt: now(),
         durationMs,
       });
@@ -197,8 +199,8 @@ export function createRunEngine(deps: CoreDeps) {
         timedOut: r.timedOut,
         durationMs,
         stdout: tail(r.stdout, REPLY_STDOUT),
-        stderr: tail(r.stderr, REPLY_STDERR),
-        truncated: r.truncated || r.stdout.length > REPLY_STDOUT || r.stderr.length > REPLY_STDERR,
+        stderr: tail(stderr, REPLY_STDERR),
+        truncated: r.truncated || r.stdout.length > REPLY_STDOUT || stderr.length > REPLY_STDERR,
       });
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -247,3 +249,12 @@ export function createRunEngine(deps: CoreDeps) {
 }
 
 export type RunEngine = ReturnType<typeof createRunEngine>;
+
+/** Says where HostBridge looked, so the fix is on the host side, not a shell wrapper in the command. */
+function notOnPath(program: string, path: string): string {
+  if (program.includes('/')) return `${program} does not exist on this Mac.`;
+  return (
+    `${program} was not found on HostBridge's PATH (${path}). HostBridge takes the PATH from your login shell when it starts: ` +
+    `restart HostBridge after installing or changing PATH, or set HB_COMMAND_PATH.`
+  );
+}

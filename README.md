@@ -144,7 +144,7 @@ All settings are environment variables read by the daemon.
 | `HB_ORBCTL` | auto-detected | Path to `orbctl` |
 | `HB_IMAGE` | `ubuntu` | OrbStack image for new sandboxes |
 | `HB_ISOLATE_NETWORK` | `1` | `0` lets sandboxes reach other OrbStack machines |
-| `HB_COMMAND_PATH` | Homebrew + system paths | `PATH` for host commands (launchd gives the daemon a minimal one) |
+| `HB_COMMAND_PATH` | your login shell's `PATH`, plus Homebrew + system paths | `PATH` for host commands, git and `gh`. Without it HostBridge asks your login shell once at start (launchd gives the daemon a minimal one); restart HostBridge after changing your `PATH` |
 | `HB_APPROVAL_TIMEOUT_SEC` | `600` | How long a command waits for approval |
 | `HB_BUNDLE_MAX_MB` | `500` | Largest git bundle accepted from an isolated sandbox |
 | `HB_GITHUB_HOSTS` | `github.com` | Comma-separated hosts that count as GitHub for pull requests (add your GitHub Enterprise host) |

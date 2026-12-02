@@ -38,6 +38,7 @@ A short list of what HostBridge can do. Details are in [design.md](design.md).
 - The agent can run approved commands on your Mac (builds, simulators, Docker, …) over MCP.
 - Commands come from palettes: import, export, install from a marketplace.
 - Per command: run automatically, ask first, or deny.
+- Commands find your tools like your terminal does (HostBridge reads your login shell's `PATH` at start).
 - The agent can ask for a new command; you run it once, keep it, edit it, or deny it.
 - Project settings live in `.hostbridge/project.json` and only apply after you accept them.
 

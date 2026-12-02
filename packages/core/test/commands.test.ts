@@ -54,6 +54,15 @@ describe('runCommand', () => {
     expect(runs[0]).toMatchObject({ commandId: 'host_uname', decision: 'auto', status: 'finished', exitCode: 0 });
   });
 
+  it('says where it looked when the program is not on the PATH', async () => {
+    const { uc, ctx, runner } = await setup();
+    runner.reply = () => ({ exitCode: 127, stderr: 'spawn uname ENOENT\n' });
+    const r = await uc.runCommand(ctx, 'host_uname', {});
+    expect(r.ok && r.value.stderr).toMatch(/uname was not found on HostBridge's PATH \(\/usr\/bin:\/bin\)\. .*login shell/);
+    const runs = await uc.listRuns(ctx.projectId);
+    expect(runs[0]).toMatchObject({ status: 'failed', exitCode: 127, error: expect.stringMatching(/HB_COMMAND_PATH/) });
+  });
+
   it('passes allowlisted env vars and resolves path params inside the project', async () => {
     const { uc, ctx, runner, folders } = await setup();
     folders.files.add('/Users/dev/shop/README.md');
