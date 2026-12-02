@@ -12,3 +12,15 @@ export function sshForwardingProblems(config: ReadonlyMap<string, readonly strin
   if ((config.get('remoteforward') ?? []).length > 0) problems.push('RemoteForward is set: the sandbox could reach ports on your Mac');
   return problems;
 }
+
+/**
+ * VS Code settings that let a remote window ask this Mac for git credentials
+ * (VS Code answers git's credential prompt in the remote, silently when signed
+ * in to GitHub). Both must be off before an isolated sandbox gets a VS Code window.
+ */
+export const VSCODE_CREDENTIAL_BRIDGES = [
+  { section: 'git', key: 'terminalAuthentication' },
+  { section: 'github', key: 'gitAuthentication' },
+] as const;
+
+export const credentialBridgeName = (b: (typeof VSCODE_CREDENTIAL_BRIDGES)[number]) => `${b.section}.${b.key}`;

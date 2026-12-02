@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { type ApprovalRequest, FEATURE_TOOL_NAMES, type ProjectView, type WorkspaceMode, type WorktreeLookup } from '@hostbridge/core';
 import { ApiError, HostBridgeClient, readDiscovery } from './client';
-import { checkCredentialBridge, openSandboxTerminal, openSandboxWindow, sandboxSshHost } from './sandbox-window';
+import { checkCredentialBridge, credentialBridgesOn, openSandboxTerminal, openSandboxWindow, sandboxSshHost } from './sandbox-window';
 
 /**
  * HostBridge in the editor: finds the sandbox for the open folder, opens Claude
@@ -57,7 +57,14 @@ export function activate(context: vscode.ExtensionContext) {
     current = !c ? null : sshHost ? await c.lookupSshHost(sshHost).catch(() => null) : path ? await c.lookup(path).catch(() => null) : null;
     if (sshHost && current && !checkedBridge) {
       checkedBridge = true;
-      void checkCredentialBridge();
+      // Normally already off (checked before opening); this catches windows opened some other way.
+      // Terminals opened before the change keep the bridge until the window reloads.
+      if (credentialBridgesOn().length) void checkCredentialBridge().then((off) => {
+        if (!off) return;
+        void vscode.window.showWarningMessage('HostBridge: turned off. Reload this window so terminals that are already open lose the bridge too.', 'Reload').then((r) => {
+          if (r) void vscode.commands.executeCommand('workbench.action.reloadWindow');
+        });
+      });
     }
     if (!c) {
       status.text = '$(debug-disconnect) HostBridge';

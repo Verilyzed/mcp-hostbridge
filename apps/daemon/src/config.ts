@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultVsCodeUserDir } from './adapters/vscode-settings';
 
 export interface DaemonConfig {
   home: string;
@@ -23,6 +24,8 @@ export interface DaemonConfig {
   githubHosts: string[];
   /** The GitHub CLI. */
   gh: string;
+  /** VS Code's user settings folder, checked before a sandbox gets a VS Code window. */
+  vscodeUserDir: string;
 }
 
 const ORBCTL_CANDIDATES = [
@@ -55,5 +58,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     bundleMaxBytes: Number(env.HB_BUNDLE_MAX_MB ?? 500) * 1024 * 1024,
     githubHosts: (env.HB_GITHUB_HOSTS ?? 'github.com').split(',').map((h) => h.trim()).filter(Boolean),
     gh: env.HB_GH ?? GH_CANDIDATES.find((p) => existsSync(p)) ?? 'gh',
+    vscodeUserDir: resolve(env.HB_VSCODE_USER_DIR ?? defaultVsCodeUserDir(homedir())),
   };
 }

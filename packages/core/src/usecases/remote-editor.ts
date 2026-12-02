@@ -1,7 +1,7 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
-import { sshForwardingProblems } from '../sandbox/ssh-policy';
+import { credentialBridgeName, sshForwardingProblems, VSCODE_CREDENTIAL_BRIDGES } from '../sandbox/ssh-policy';
 import type { CoreDeps } from './deps';
 import type { WorktreeLookup } from './worktrees';
 
@@ -20,7 +20,8 @@ export interface RemoteEditorTarget {
 /**
  * VS Code over SSH into isolated sandboxes (they have no folder on the Mac).
  * Before handing out a connection, the Mac's own ssh config is checked to
- * forward nothing back (agent, X11, ports): the sandbox cannot change it.
+ * forward nothing back (agent, X11, ports), and VS Code's settings to hand out
+ * no git credentials: the sandbox can change neither.
  * See "Isolated mode follow-ups" in docs/design.md.
  */
 export function remoteEditorUseCases(deps: CoreDeps) {
@@ -30,7 +31,7 @@ export function remoteEditorUseCases(deps: CoreDeps) {
       if (!wt) return err(errors.worktreeNotFound(worktreeId));
       if (wt.mode !== 'isolated') return err(errors.editorUnavailable('A mounted worktree has a folder on this Mac: open that one'));
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
-      if (!deps.editor || !deps.ssh) return err(errors.editorUnavailable(`${deps.provider.id} sandboxes cannot be opened over SSH`));
+      if (!deps.editor || !deps.ssh || !deps.editorSettings) return err(errors.editorUnavailable(`${deps.provider.id} sandboxes cannot be opened over SSH`));
       const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
       if ((await deps.provider.status(sandbox.ref).catch(() => 'unknown')) !== 'running') return err(errors.sandboxNotRunning(sandbox.ref.name));
@@ -39,6 +40,16 @@ export function remoteEditorUseCases(deps: CoreDeps) {
       const problems = sshForwardingProblems(await deps.ssh.effective(sshHost).catch(() => new Map()));
       if (problems.length) {
         return err(errors.editorUnavailable(`Your ssh config would forward into the sandbox (${problems.join('; ')}). Change it for ${sshHost} first.`));
+      }
+      // Checked before the window exists: its terminals would otherwise get VS Code's credential prompt at once.
+      const bridges = await deps.editorSettings.credentialBridgesOn().catch((e: unknown) => [`VS Code settings could not be read (${e instanceof Error ? e.message : String(e)})`]);
+      if (bridges.length) {
+        const settings = VSCODE_CREDENTIAL_BRIDGES.map((b) => `"${credentialBridgeName(b)}": false`).join(' and ');
+        return err(
+          errors.editorUnavailable(
+            `VS Code could hand your git credentials to the sandbox: ${bridges.join('; ')}. Set ${settings} in your VS Code user settings, then open it again.`,
+          ),
+        );
       }
       const authority = `ssh-remote+${sshHost}`;
       return ok({

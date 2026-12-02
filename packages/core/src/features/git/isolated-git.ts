@@ -155,6 +155,14 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
     return { remoteFetched, warning, updatedRefs, git: await storedGitState(this.deps, this.scope.worktree.id) };
   }
 
+  /**
+   * Host refs whose commits this sandbox already has or may have: what it is
+   * synced with (remote-tracking branches, tags) and what it sent itself.
+   */
+  #givenRefs(): string[] {
+    return ['refs/remotes/', 'refs/tags/', hostbridgeRefPrefix(this.scope.worktree.id)];
+  }
+
   /** Sets the sandbox's remote-tracking refs and tags to the host's, sending only commits it lacks. */
   async #syncRefs(): Promise<number> {
     const before = await this.#status();
@@ -182,12 +190,15 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
     const branch = this.#branch;
     const status = await this.#status();
     if (!status.head) return err(errors.invalidArguments([{ path: 'branch', message: `${branch} does not exist in the sandbox` }]));
+    // The head the sandbox reports is only a claim. It is pushed as is only when
+    // it is a commit the sandbox was given; otherwise the commits come in as a
+    // bundle, which may build only on commits the sandbox was given.
+    const given = this.#givenRefs();
     let from = status.head;
-    // The host lacks the sandbox's commits: bring them in as a hidden ref first.
-    if ((await this.deps.git.knownCommits(this.#repo, [status.head])).length === 0) {
+    if (!(await this.deps.git.reachableFrom(this.#repo, status.head, given))) {
       from = await withTemp(this.deps, 'push', async (file) => {
         await this.#clone.bundleOut(branch, file, this.deps.settings.bundleMaxBytes);
-        return this.deps.git.fetchBundle(this.#repo, file, `refs/heads/${branch}`, `${hostbridgeRefPrefix(this.scope.worktree.id)}head`);
+        return this.deps.git.fetchBundle(this.#repo, file, `refs/heads/${branch}`, `${hostbridgeRefPrefix(this.scope.worktree.id)}head`, given);
       });
     }
     const outcome = await this.deps.git.pushRef(this.#repo, REMOTE, from, branch);

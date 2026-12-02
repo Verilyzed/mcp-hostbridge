@@ -149,6 +149,7 @@ All settings are environment variables read by the daemon.
 | `HB_BUNDLE_MAX_MB` | `500` | Largest git bundle accepted from an isolated sandbox |
 | `HB_GITHUB_HOSTS` | `github.com` | Comma-separated hosts that count as GitHub for pull requests (add your GitHub Enterprise host) |
 | `HB_GH` | auto-detected | Path to the GitHub CLI (`gh`) |
+| `HB_VSCODE_USER_DIR` | VS Code's user folder | Where VS Code's `settings.json` lives; checked before a sandbox gets a VS Code window |
 | `HB_LOG` | file | `stdout` logs to the terminal instead of `~/.hostbridge/logs/daemon.log` |
 
 ## Security notes
@@ -159,7 +160,8 @@ All settings are environment variables read by the daemon.
 - The agent reaches the host only through the relay the daemon starts in its sandbox. The channel itself identifies the project; there are no tokens to steal.
 - Host commands are argv templates, never shell strings. Arguments are validated against each param's enum, pattern or type; path arguments must resolve inside the project.
 - `.hostbridge/project.json` is only a proposal until you accept it, because the agent can write it.
-- The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The Git host feature pushes only the worktree's own branch, never forced, and refuses a repository whose `.git/config` sets credential helpers, ssh commands or URL rewrites.
+- The repository's `.git` is agent-writable too. HostBridge's own git calls disable hooks, fsmonitor and filter drivers, and remote operations refuse repo-local credential/ssh/URL settings. The Git host feature pushes only the worktree's own branch, never forced, and refuses a repository whose `.git/config` sets credential helpers, ssh commands, URL rewrites or signing programs.
+- VS Code over SSH into an isolated sandbox opens only when `"git.terminalAuthentication": false` and `"github.gitAuthentication": false` are set in your VS Code user settings (the extension offers to set them); otherwise a terminal in that window could get your git credentials.
 - Isolated sandboxes hold no git credentials and no SSH agent (the isolation probe checks). What they send back is a git bundle: verified, object-checked, only their own branch, fetched into hidden `refs/hostbridge/*` and never checked out on your Mac.
 - Commands that build or run project code (Xcode builds, `docker compose up`) run code the agent may have written, on your Mac. Keep those on *ask*.
 - OrbStack isolated machines share one Linux kernel; this is not a boundary against kernel exploits.

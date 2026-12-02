@@ -41,6 +41,16 @@ export interface SshConfigInspector {
   effective(host: string): Promise<Map<string, string[]>>;
 }
 
+/**
+ * The Mac's VS Code user settings, read before a sandbox gets a VS Code window.
+ * Returns what still lets a remote window use this Mac's git credentials
+ * (see VSCODE_CREDENTIAL_BRIDGES), e.g. `git.terminalAuthentication in <file>`;
+ * empty when nothing does.
+ */
+export interface EditorSettingsInspector {
+  credentialBridgesOn(): Promise<string[]>;
+}
+
 /** How a human attaches a terminal. Not a lifecycle concern. */
 export interface TerminalAccess {
   attachArgv(ref: SandboxRef, cwd: string, command: readonly string[], user?: string): string[];

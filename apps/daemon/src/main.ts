@@ -21,6 +21,7 @@ import { HostGit } from './adapters/git';
 import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
 import { loginShellPath, mergePaths } from './adapters/login-path';
 import { FsMarketplaceReader } from './adapters/marketplace';
+import { VsCodeUserSettings } from './adapters/vscode-settings';
 import { notifyApprovals } from './adapters/notifier';
 import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
 import { FileSecretStore, KeychainSecretStore } from './adapters/secret-store';
@@ -116,7 +117,9 @@ async function main() {
       process.platform === 'darwin'
         ? new KeychainSecretStore(runner, baseEnv())
         : new FileSecretStore(join(config.home, 'secrets.json')),
-    ...(provider instanceof OrbStackProvider ? { terminal: provider, editor: provider, ssh: new OpenSshConfig(runner, baseEnv()) } : {}),
+    ...(provider instanceof OrbStackProvider
+      ? { terminal: provider, editor: provider, ssh: new OpenSshConfig(runner, baseEnv()), editorSettings: new VsCodeUserSettings(config.vscodeUserDir) }
+      : {}),
     ...(process.platform === 'darwin' ? { folderPicker: new MacFolderPicker(runner) } : {}),
     events,
     clock: systemClock,

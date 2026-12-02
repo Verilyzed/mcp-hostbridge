@@ -40,7 +40,7 @@ export { hostbridgeRefPrefix } from './features/git/isolated-git';
 export { parseGitHubRemote } from './features/pull-requests/github-remote';
 export type { AgentToolInfo } from './usecases/host-features';
 export type { RemoteEditorTarget } from './usecases/remote-editor';
-export { sshForwardingProblems } from './sandbox/ssh-policy';
+export { credentialBridgeName, sshForwardingProblems, VSCODE_CREDENTIAL_BRIDGES } from './sandbox/ssh-policy';
 export type { PalettePreview } from './usecases/palettes';
 export type { ConfigDrift, ConfigReview } from './usecases/project-config';
 export { folderRejection } from './usecases/folder-rules';

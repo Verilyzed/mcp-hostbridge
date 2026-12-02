@@ -1,4 +1,4 @@
-import { mkdir, realpath, rmdir } from 'node:fs/promises';
+import { mkdir, open, realpath, rmdir } from 'node:fs/promises';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import type { BranchList, GitPort, ProcessRunner, PushOutcome, RepoInfo, WorktreeInspection } from '@hostbridge/core';
 
@@ -15,9 +15,19 @@ const BASE = [
   '-c', 'protocol.ext.allow=never',
   '-c', 'protocol.file.allow=never',
 ];
-const DANGEROUS_LOCAL = /^(credential\.|core\.sshcommand$|core\.askpass$|core\.gitproxy$|url\.|http\.|remote\.[^.]+\.(uploadpack|receivepack|proxy|vcs)$)/i;
+/**
+ * Repo-level settings that make git start a program, or send credentials or
+ * traffic elsewhere, during fetch and push. Signing (`gpg.*`, `push.gpgSign`)
+ * and `core.alternateRefsCommand` run programs too; pushes also pass
+ * `push.gpgSign=false` so a signing setting from any scope is never used.
+ */
+const DANGEROUS_LOCAL =
+  /^(credential\.|core\.sshcommand$|core\.askpass$|core\.gitproxy$|core\.alternaterefs(command|prefixes)$|gpg\.|push\.gpgsign$|url\.|http\.|remote\.[^.]+\.(uploadpack|receivepack|proxy|vcs|pushsigned)$)/i;
+/** Overrides on every push, whatever the config says. */
+const PUSH_SAFE = ['-c', 'push.gpgSign=false'];
 const REMOTE_URL = /^(https:\/\/|ssh:\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)/;
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+const REF_PREFIX = /^refs\/[A-Za-z0-9._/-]+\/$/;
 /** Refs HostBridge bundles for a sandbox: branches, remote-tracking branches and tags. */
 const SAFE_REF = /^refs\/(heads|remotes|tags)\/[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 
@@ -199,7 +209,7 @@ export class HostGit implements GitPort {
 
   async deleteRemoteBranch(repo: string, remote: string, branch: string) {
     await this.#safeRemote(repo, remote, 'delete the remote branch');
-    await this.#git(repo, ['push', remote, '--delete', branch]);
+    await this.#git(repo, ['push', remote, '--delete', branch], { extra: PUSH_SAFE });
   }
 
   /**
@@ -271,6 +281,15 @@ export class HostGit implements GitPort {
     return wanted.filter((s) => known.has(s));
   }
 
+  async reachableFrom(repo: string, sha: string, prefixes: readonly string[]) {
+    if (!SHA.test(sha)) return false;
+    for (const p of prefixes) if (!REF_PREFIX.test(p) || p.includes('..')) throw new Error(`not a ref prefix: ${p}`);
+    if (!prefixes.length) return false;
+    // An unknown commit makes for-each-ref fail: that is "not reachable".
+    const r = await this.#raw(repo, ['for-each-ref', '--count=1', '--format=%(refname)', `--contains=${sha}`, ...prefixes]);
+    return r.exitCode === 0 && r.stdout.trim() !== '';
+  }
+
   async createBundle(repo: string, file: string, refs: readonly string[], exclude: readonly string[]) {
     for (const ref of refs) if (!SAFE_REF.test(ref) || ref.includes('..')) throw new Error(`not a branch or tag ref: ${ref}`);
     const revs = [...refs, ...exclude.filter((s) => SHA.test(s)).map((s) => `^${s}`)];
@@ -283,13 +302,18 @@ export class HostGit implements GitPort {
     throw new Error(`git bundle create failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
   }
 
-  async fetchBundle(repo: string, file: string, from: string, to: string) {
+  async fetchBundle(repo: string, file: string, from: string, to: string, basesWithin: readonly string[]) {
     if (!/^refs\/heads\/[A-Za-z0-9._/-]+$/.test(from) || from.includes('..')) throw new Error(`not a branch ref: ${from}`);
     if (!/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(to)) throw new Error(`not a HostBridge ref: ${to}`);
     // Data from the sandbox: verify it, take exactly one ref, check every object.
     await this.#git(repo, ['bundle', 'verify', '-q', file], { timeoutMs: 10 * 60_000 });
     const heads = await this.#git(repo, ['bundle', 'list-heads', file]);
     if (!heads.split('\n').some((l) => l.split(' ')[1] === from)) throw new Error(`the bundle from the sandbox has no ${from}`);
+    for (const base of await bundlePrerequisites(file)) {
+      if (!(await this.reachableFrom(repo, base, basesWithin))) {
+        throw new Error(`the bundle from the sandbox builds on ${base.slice(0, 12)}, a commit the sandbox was never given`);
+      }
+    }
     await this.#git(repo, ['fetch', '--no-tags', '--no-write-fetch-head', '--no-recurse-submodules', file, `+${from}:${to}`], {
       extra: ['-c', 'protocol.file.allow=always', '-c', 'transfer.fsckObjects=true', '-c', 'fetch.fsckObjects=true'],
       timeoutMs: 10 * 60_000,
@@ -304,7 +328,7 @@ export class HostGit implements GitPort {
     if (opts.setUpstream && !own) throw new Error('only a local branch pushed as itself can track its upstream');
     await this.#safeRemote(repo, remote, 'push');
     const sha = (await this.#git(repo, ['rev-parse', '--verify', `${from}^{commit}`])).trim();
-    const extra = [...(await this.#filterOverrides(repo)), ...this.#remoteExtra];
+    const extra = [...(await this.#filterOverrides(repo)), ...PUSH_SAFE, ...this.#remoteExtra];
     // A branch pushed as itself goes by name (so it can track); anything else by commit id.
     const refspec = own ? `${from}:refs/heads/${branch}` : `${sha}:refs/heads/${branch}`;
     const args = ['push', '--porcelain', '--no-recurse-submodules', ...(opts.setUpstream ? ['--set-upstream'] : []), remote, refspec];
@@ -319,5 +343,32 @@ export class HostGit implements GitPort {
   async deleteRefs(repo: string, prefix: string) {
     if (!/^refs\/hostbridge\/[A-Za-z0-9_-]+\/$/.test(prefix)) throw new Error(`not a HostBridge ref prefix: ${prefix}`);
     for (const { ref } of await this.listRefs(repo, prefix)) await this.#git(repo, ['update-ref', '-d', ref]);
+  }
+}
+
+/**
+ * The commits a bundle builds on: its header's `-<id>` lines (v2 and v3). The
+ * header is text up to the first empty line; anything odd fails closed.
+ */
+async function bundlePrerequisites(file: string): Promise<string[]> {
+  const handle = await open(file, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    const text = buf.subarray(0, bytesRead).toString('latin1');
+    const end = text.indexOf('\n\n');
+    if (end < 0) throw new Error('the bundle from the sandbox has no readable header');
+    const lines = text.slice(0, end).split('\n');
+    if (!/^# v[23] git bundle$/.test(lines[0] ?? '')) throw new Error('the bundle from the sandbox has an unknown format');
+    const bases: string[] = [];
+    for (const line of lines.slice(1)) {
+      if (!line.startsWith('-')) continue;
+      const sha = line.slice(1).split(' ')[0] ?? '';
+      if (!SHA.test(sha)) throw new Error('the bundle from the sandbox lists a malformed prerequisite');
+      bases.push(sha);
+    }
+    return bases;
+  } finally {
+    await handle.close();
   }
 }

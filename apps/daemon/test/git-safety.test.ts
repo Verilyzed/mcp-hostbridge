@@ -17,6 +17,8 @@ let canary: string;
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' } });
 const hostGit = () => new HostGit(new NodeProcessRunner(), { ...baseEnv(), GIT_CONFIG_GLOBAL: '/dev/null' });
 const pwned = () => readdirSync(canary);
+/** Host refs an isolated sandbox was given (see IsolatedWorkspaceGit). */
+const GIVEN = ['refs/remotes/', 'refs/tags/', 'refs/hostbridge/wt_1/'];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), 'hb-git-')));
@@ -123,6 +125,24 @@ describe('HostGit', () => {
     expect(pwned()).toEqual([]);
   });
 
+  it('refuses to fetch or push when the repo config would run a program (signing, alternate refs)', async () => {
+    git(repo, 'remote', 'add', 'origin', 'https://example.invalid/shop.git');
+    for (const [key, value] of [
+      ['push.gpgSign', 'true'],
+      ['gpg.program', `${canary}/evil.sh`],
+      ['gpg.ssh.program', `${canary}/evil.sh`],
+      ['gpg.x509.program', `${canary}/evil.sh`],
+      ['core.alternateRefsCommand', `touch ${canary}/alternates`],
+      ['remote.origin.pushSigned', 'true'],
+    ] as const) {
+      git(repo, 'config', key, value);
+      await expect(hostGit().fetchRemote(repo, 'origin')).rejects.toThrow(new RegExp(key.replace(/\./g, '\\.'), 'i'));
+      await expect(hostGit().pushRef(repo, 'origin', 'refs/heads/main', 'main')).rejects.toThrow(/could run programs/);
+      git(repo, 'config', '--unset', key);
+    }
+    expect(pwned()).toEqual([]);
+  });
+
   it('refuses remotes that are not https or ssh', async () => {
     git(repo, 'remote', 'add', 'origin', `ext::sh -c touch% ${canary}/ext`);
     await expect(hostGit().deleteRemoteBranch(repo, 'origin', 'x')).rejects.toThrow(/unsupported URL/);
@@ -152,11 +172,34 @@ describe('HostGit', () => {
     const out = join(dir, 'out.bundle');
     git(sandbox, 'bundle', 'create', '-q', out, 'refs/heads/feature', '--not', '--remotes');
 
-    await expect(g.fetchBundle(repo, out, 'refs/heads/other', 'refs/hostbridge/wt_1/head')).rejects.toThrow(/has no refs\/heads\/other/);
-    await expect(g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/heads/main')).rejects.toThrow(/not a HostBridge ref/);
-    expect(await g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/hostbridge/wt_1/head')).toBe(head);
+    await expect(g.fetchBundle(repo, out, 'refs/heads/other', 'refs/hostbridge/wt_1/head', GIVEN)).rejects.toThrow(/has no refs\/heads\/other/);
+    await expect(g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/heads/main', GIVEN)).rejects.toThrow(/not a HostBridge ref/);
+    expect(await g.reachableFrom(repo, head, GIVEN)).toBe(false);
+    expect(await g.fetchBundle(repo, out, 'refs/heads/feature', 'refs/hostbridge/wt_1/head', GIVEN)).toBe(head);
+    expect(await g.reachableFrom(repo, head, GIVEN)).toBe(true);
+    expect(await g.reachableFrom(repo, main, ['refs/remotes/'])).toBe(true);
+    expect(await g.reachableFrom(repo, 'f'.repeat(40), GIVEN)).toBe(false);
+    await expect(g.reachableFrom(repo, main, ['--all'])).rejects.toThrow(/not a ref prefix/);
+
+    // A host-only commit (another branch of the user's) that the sandbox claims to build on.
+    git(repo, ...safe, 'checkout', '-q', '-b', 'secret', 'main');
+    writeFileSync(join(repo, 's.md'), 'private\n');
+    git(repo, ...safe, 'add', 's.md');
+    git(repo, ...safe, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'private');
+    git(repo, ...safe, 'checkout', '-q', 'main');
+    const secret = git(repo, ...safe, 'rev-parse', 'secret').trim();
+    expect(await g.reachableFrom(repo, secret, GIVEN)).toBe(false);
+    git(sandbox, 'fetch', '-q', repo, `+refs/heads/secret:refs/heads/secret`);
+    git(sandbox, 'checkout', '-q', '-b', 'sneaky', 'secret');
+    writeFileSync(join(sandbox, 'd.md'), 'd\n');
+    git(sandbox, 'add', 'd.md');
+    git(sandbox, '-c', 'user.email=a@b', '-c', 'user.name=a', 'commit', '-qm', 'd');
+    const sneaky = join(dir, 'sneaky.bundle');
+    git(sandbox, 'bundle', 'create', '-q', sneaky, 'refs/heads/sneaky', '--not', 'refs/heads/secret');
+    await expect(g.fetchBundle(repo, sneaky, 'refs/heads/sneaky', 'refs/hostbridge/wt_1/head', GIVEN)).rejects.toThrow(/never given/);
     expect(await g.listRefs(repo, 'refs/hostbridge/')).toEqual([{ ref: 'refs/hostbridge/wt_1/head', sha: head }]);
-    expect((await g.listBranches(repo)).local).toEqual(['main']); // never a branch of the user's
+    expect(await g.listRefs(repo, 'refs/hostbridge/')).toEqual([{ ref: 'refs/hostbridge/wt_1/head', sha: head }]);
+    expect((await g.listBranches(repo)).local).toEqual(['main', 'secret']); // HostBridge added no branch
     await g.deleteRefs(repo, 'refs/hostbridge/wt_1/');
     expect(await g.listRefs(repo, 'refs/hostbridge/')).toEqual([]);
     await expect(g.deleteRefs(repo, 'refs/heads/')).rejects.toThrow(/not a HostBridge ref prefix/);

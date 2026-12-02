@@ -8,10 +8,11 @@ const safe = new Map([
   ['forwardx11', ['no']],
 ]);
 
-async function isolated(config: Map<string, string[]> = safe) {
+async function isolated(config: Map<string, string[]> = safe, bridgesOn: string[] = []) {
   const h = harness({ provider: { onScript: () => undefined } });
   h.deps.editor = { sshHost: (ref) => `${ref.name}@orb` };
   h.deps.ssh = { effective: async () => config };
+  h.deps.editorSettings = { credentialBridgesOn: async () => bridgesOn };
   h.git.addRepo('/Users/dev/shop', ['main']);
   const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
   await h.tasks.idle();
@@ -49,6 +50,22 @@ describe('VS Code over SSH into isolated sandboxes', () => {
     await h.uc.stopSandbox(h.worktreeId);
     const r = await h.uc.remoteEditor(h.worktreeId);
     expect(!r.ok && r.error.code).toBe('SandboxNotRunning');
+  });
+
+  it('refuses while VS Code could hand git credentials to the sandbox, before any window opens', async () => {
+    const { uc, worktreeId } = await isolated(safe, ['git.terminalAuthentication is on in settings.json']);
+    const r = await uc.remoteEditor(worktreeId);
+    expect(!r.ok && r.error).toMatchObject({ code: 'EditorUnavailable' });
+    expect(!r.ok && r.error.message).toMatch(/"git\.terminalAuthentication": false and "github\.gitAuthentication": false/);
+  });
+
+  it('refuses when VS Code settings cannot be checked at all', async () => {
+    const h = await isolated();
+    h.deps.editorSettings = { credentialBridgesOn: async () => Promise.reject(new Error('settings.json is not valid JSON')) };
+    const r = await h.uc.remoteEditor(h.worktreeId);
+    expect(!r.ok && r.error.message).toMatch(/could not be read/);
+    delete h.deps.editorSettings;
+    expect((await h.uc.remoteEditor(h.worktreeId)).ok).toBe(false);
   });
 
   it('finds the worktree of a sandbox window by its ssh host', async () => {

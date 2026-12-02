@@ -50,7 +50,7 @@ A short list of what HostBridge can do. Details are in [design.md](design.md).
 ## Editors
 
 - Open a worktree in VS Code (mounted: its folder; isolated: over SSH into the sandbox).
-- HostBridge checks that the SSH connection forwards nothing into the sandbox.
+- HostBridge checks that the SSH connection forwards nothing into the sandbox, and that VS Code won't hand your git credentials to it.
 - VS Code extension: open Claude, switch worktree, create worktrees, approvals view, sandbox status.
 
 ## Finding things

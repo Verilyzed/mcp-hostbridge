@@ -15,7 +15,7 @@ import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { ProcessRunner } from '../ports/process-runner';
 import type { PullRequestPort } from '../ports/pull-requests';
 import type { SecretStore } from '../ports/secret-store';
-import type { RemoteEditorAccess, SshConfigInspector, TerminalAccess } from '../ports/sandbox-provider';
+import type { EditorSettingsInspector, RemoteEditorAccess, SshConfigInspector, TerminalAccess } from '../ports/sandbox-provider';
 import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 export interface CoreSettings {
@@ -65,6 +65,8 @@ export interface CoreDeps {
   editor?: RemoteEditorAccess;
   /** Reads the Mac's ssh client config, to check that an editor connection forwards nothing into the sandbox. */
   ssh?: SshConfigInspector;
+  /** Reads the Mac's VS Code settings, to check that a sandbox window cannot ask for git credentials. */
+  editorSettings?: EditorSettingsInspector;
   /** How a person attaches a terminal to a sandbox (provider-specific), if supported. */
   terminal?: TerminalAccess;
   folderPicker?: FolderPicker;

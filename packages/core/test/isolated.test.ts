@@ -8,10 +8,14 @@ const HEAD = 'a'.repeat(40);
 const statusOut = (head = HEAD, extra: string[] = []) =>
   ['status=v1', 'workspace=ok', 'current=feature/iso', `head=${head}`, 'unpushed=1', 'merged=no', ...extra, 'end=v1'].join('\n');
 
+/** What the sandbox claims as its branch head (it may lie). */
+const sandboxHead = { sha: HEAD };
+
 async function project(defaultMode?: 'mounted' | 'isolated') {
+  sandboxHead.sha = HEAD;
   const h = harness({
     provider: {
-      onScript: ({ name }) => (name === 'hb-git-status' ? { exitCode: 0, stdout: statusOut(), stderr: '' } : undefined),
+      onScript: ({ name }) => (name === 'hb-git-status' ? { exitCode: 0, stdout: statusOut(sandboxHead.sha), stderr: '' } : undefined),
     },
   });
   h.git.addRepo('/Users/dev/shop', ['main', 'existing']);
@@ -97,6 +101,27 @@ describe('isolated worktrees', () => {
     expect(git.calls).toEqual(
       expect.arrayContaining([`fetch-bundle refs/heads/feature/iso -> refs/hostbridge/${worktreeId}/head`, `push origin ${git.bundleHead.slice(0, 7)}:feature/iso`]),
     );
+  });
+
+  it('push a reported head as is only when the sandbox was given that commit', async () => {
+    const { uc, git, worktreeId } = await isolated();
+    git.remoteBranches.push({ remote: 'origin', branch: 'develop' });
+    sandboxHead.sha = (await git.listRefs('', 'refs/remotes/')).find((r) => r.ref === 'refs/remotes/origin/develop')?.sha ?? '';
+    const r = await uc.runFeatureTool(worktreeId, 'git_push', {});
+    if (!r.ok) throw new Error(r.error.message);
+    expect(git.calls).toContain(`push origin ${sandboxHead.sha.slice(0, 7)}:feature/iso`);
+    expect(git.calls.some((c) => c.startsWith('fetch-bundle'))).toBe(false);
+  });
+
+  it('never push a host-only commit the sandbox only claims to have', async () => {
+    const { uc, git, worktreeId } = await isolated();
+    const secret = 'e'.repeat(40); // e.g. a commit on another local branch of the user's
+    git.commits.add(secret);
+    sandboxHead.sha = secret;
+    git.bundleBases = [secret]; // a hand-made bundle that builds on it
+    const r = await uc.runFeatureTool(worktreeId, 'git_push', {});
+    expect(!r.ok && r.error.message).toMatch(/never given/);
+    expect(git.calls.filter((c) => c.startsWith('push '))).toEqual([]);
   });
 
   it('report a rejected push so the agent can fetch and rebase', async () => {

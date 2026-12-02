@@ -364,7 +364,21 @@ export class FakeGit implements GitPort {
     this.calls.push(`bundle ${refs.length} ref(s) without ${exclude.length}`);
     return refs.length > 0;
   }
-  async fetchBundle(_repo: string, _file: string, from: string, to: string) {
+  /** Commits treated as reachable from `prefix` (besides the refs listed under it). */
+  readonly reachable = new Map<string, Set<string>>();
+  /** Prerequisites of the next bundle from a sandbox. */
+  bundleBases: string[] = [];
+  async reachableFrom(repo: string, sha: string, prefixes: readonly string[]) {
+    for (const prefix of prefixes) {
+      if (this.reachable.get(prefix)?.has(sha)) return true;
+      if ((await this.listRefs(repo, prefix)).some((r) => r.sha === sha)) return true;
+    }
+    return false;
+  }
+  async fetchBundle(repo: string, _file: string, from: string, to: string, basesWithin: readonly string[]) {
+    for (const base of this.bundleBases) {
+      if (!(await this.reachableFrom(repo, base, basesWithin))) throw new Error(`the bundle from the sandbox builds on ${base.slice(0, 12)}, a commit the sandbox was never given`);
+    }
     this.calls.push(`fetch-bundle ${from} -> ${to}`);
     this.hiddenRefs.set(to, this.bundleHead);
     this.commits.add(this.bundleHead);

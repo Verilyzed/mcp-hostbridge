@@ -14,7 +14,15 @@ const Pr = z.object({
   reviews: z.array(z.object({ author: Author, state: z.string(), body: z.string() })).catch([]),
   comments: z.array(z.object({ author: Author, body: z.string() })).catch([]),
 });
-const PrList = z.array(z.object({ number: z.number().int().positive() }));
+const PrList = z.array(
+  z.object({
+    number: z.number().int().positive(),
+    isCrossRepository: z.boolean(),
+    headRepositoryOwner: z.object({ login: z.string() }).nullable().catch(null),
+  }),
+);
+/** Pull requests looked at per branch: same-name branches in forks also match `--head`. */
+const LIST_LIMIT = 50;
 const Checks = z.array(z.object({ name: z.string(), state: z.string(), bucket: z.string(), link: z.string().nullable().catch(null) }));
 const VIEW_FIELDS = 'number,url,title,state,isDraft,baseRefName,headRefName,reviewDecision,reviews,comments';
 
@@ -55,10 +63,18 @@ export class GhPullRequests implements PullRequestPort {
     return { ok: true, detail: `gh is logged in to ${host}` };
   }
 
+  /**
+   * `--head` matches the branch name in any fork too, so only a pull request
+   * whose head is this repository's own branch counts (newest first).
+   */
   async findForBranch(repo: GitHubRepo, branch: string): Promise<PullRequest | null> {
-    const list = await this.#json(repo.host, ['pr', 'list', '--repo', slug(repo), '--head', branch, '--state', 'all', '--limit', '1', '--json', 'number'], PrList);
-    const first = list[0];
-    return first ? this.#view(repo, first.number) : null;
+    const list = await this.#json(
+      repo.host,
+      ['pr', 'list', '--repo', slug(repo), '--head', branch, '--state', 'all', '--limit', String(LIST_LIMIT), '--json', 'number,isCrossRepository,headRepositoryOwner'],
+      PrList,
+    );
+    const own = list.find((p) => !p.isCrossRepository && p.headRepositoryOwner?.login.toLowerCase() === repo.owner.toLowerCase());
+    return own ? this.#view(repo, own.number) : null;
   }
 
   async #view(repo: GitHubRepo, number: number): Promise<PullRequest> {

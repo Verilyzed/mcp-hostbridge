@@ -70,15 +70,23 @@ export interface GitPort {
   /** The subset of `shas` that are commits in this repository. */
   knownCommits(repo: string, shas: readonly string[]): Promise<string[]>;
   /**
+   * True when commit `sha` is reachable from a ref under one of `prefixes`
+   * (each like `refs/remotes/`). False for an unknown commit.
+   */
+  reachableFrom(repo: string, sha: string, prefixes: readonly string[]): Promise<boolean>;
+  /**
    * Writes a bundle of `refs` without the commits reachable from `exclude`
    * (commit ids) to `file`. False when there is nothing to send.
    */
   createBundle(repo: string, file: string, refs: readonly string[], exclude: readonly string[]): Promise<boolean>;
   /**
    * Verifies a bundle from a sandbox and fetches exactly `from` (a ref in the
-   * bundle) into `to`, with object checks. Returns the fetched commit id.
+   * bundle) into `to`, with object checks. Every commit the bundle builds on
+   * (its prerequisites) must be reachable from refs under `basesWithin`, so a
+   * bundle cannot claim host commits the sandbox was never given. Returns the
+   * fetched commit id.
    */
-  fetchBundle(repo: string, file: string, from: string, to: string): Promise<string>;
+  fetchBundle(repo: string, file: string, from: string, to: string, basesWithin: readonly string[]): Promise<string>;
   /**
    * Pushes `from` (a commit id, `refs/heads/<branch>` itself, or a HostBridge
    * ref) to `<remote>`'s `refs/heads/<branch>`; never forced. `setUpstream`
