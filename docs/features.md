@@ -13,7 +13,7 @@ A short list of what HostBridge can do. Details are in [design.md](design.md).
 
 - Create a worktree with its own sandbox from a branch name, new or existing.
 - Branch suggestions while typing; new branches start from `develop` (else the default branch).
-- Delete a worktree in one click; HostBridge shows first what would be lost.
+- Delete a worktree in one click; HostBridge shows first what would be lost (in isolated sandboxes also other branches and stashes).
 - Two modes per worktree:
   - **Mounted:** a folder on your Mac is shared with the sandbox. Host commands available.
   - **Isolated:** the sandbox has its own copy of the code; nothing on your Mac is shared. No host commands.

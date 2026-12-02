@@ -6,13 +6,17 @@ const HEAD = 'a'.repeat(40);
 
 /** What `hb-git-status` prints in a seeded sandbox with one commit on the branch. */
 const statusOut = (head = HEAD, extra: string[] = []) =>
-  ['status=v1', 'workspace=ok', 'current=feature/iso', `head=${head}`, 'unpushed=1', 'merged=no', ...extra, 'end=v1'].join('\n');
+  // The parser keeps a key's first value, so the test's lines come first and win.
+  ['status=v1', ...sandboxExtra.lines, ...extra, 'workspace=ok', 'current=feature/iso', `head=${head}`, 'unpushed=1', 'merged=no', 'end=v1'].join('\n');
+/** Other work in the sandbox; a test may change it. */
+const sandboxExtra = { lines: ['otherunpushed=0', 'stashes=0'] };
 
 /** What the sandbox claims as its branch head (it may lie). */
 const sandboxHead = { sha: HEAD };
 
 async function project(defaultMode?: 'mounted' | 'isolated') {
   sandboxHead.sha = HEAD;
+  sandboxExtra.lines = ['otherunpushed=0', 'stashes=0'];
   const h = harness({
     provider: {
       onScript: ({ name }) => (name === 'hb-git-status' ? { exitCode: 0, stdout: statusOut(sandboxHead.sha), stderr: '' } : undefined),
@@ -122,6 +126,61 @@ describe('isolated worktrees', () => {
     const r = await uc.runFeatureTool(worktreeId, 'git_push', {});
     expect(!r.ok && r.error.message).toMatch(/never given/);
     expect(git.calls.filter((c) => c.startsWith('push '))).toEqual([]);
+  });
+
+  it('report a push that reached the remote as done, even when updating the sandbox afterwards fails', async () => {
+    const { uc, git, worktreeId, agent } = await isolated();
+    git.remoteBranches.push({ remote: 'origin', branch: 'develop' }); // something to sync afterwards
+    git.bundleHead = HEAD;
+    const failing = () => Promise.reject(new Error('sandbox went away'));
+    const real = git.createBundle.bind(git);
+    let pushed = false;
+    git.createBundle = async (...args) => (pushed ? failing() : real(...args));
+    const realPush = git.pushRef.bind(git);
+    git.pushRef = async (...args) => {
+      pushed = true;
+      return realPush(...args);
+    };
+    const r = await uc.runFeatureTool(worktreeId, 'git_push', {});
+    expect(r.ok && r.value).toMatchObject({ branch: 'feature/iso', warning: expect.stringMatching(/sandbox went away/) });
+    const runs = await uc.listRuns(agent.projectId);
+    expect(runs.find((x) => x.commandId === 'git_push')).toMatchObject({ exitCode: 0 });
+  });
+
+  it('refuse to promise anything on delete when the sandbox cannot count its other work', async () => {
+    const { uc, worktreeId } = await isolated();
+    sandboxExtra.lines = [];
+    const preview = await uc.previewWorktreeDeletion(worktreeId);
+    expect(preview.ok && preview.value.inspectionError).toMatch(/could not be counted/);
+    sandboxExtra.lines = ['otherunpushed=2', 'stashes=0'];
+    const refused = await uc.deleteWorktree(worktreeId, { deleteBranch: false, deleteRemoteBranch: false, discardChanges: false });
+    expect(!refused.ok && refused.error.message).toMatch(/2 commit\(s\) on other branches in the sandbox/);
+  });
+
+  it('never pre-tick deleting the remote branch on the sandbox’s word that it is merged', async () => {
+    const { uc, worktreeId } = await isolated();
+    sandboxExtra.lines = ['otherunpushed=0', 'stashes=0', 'upstream=origin/feature/iso', 'merged=yes'];
+    const preview = await uc.previewWorktreeDeletion(worktreeId);
+    expect(preview.ok && preview.value.inspection).toMatchObject({ merged: true, upstream: { remote: 'origin' } });
+    expect(preview.ok && preview.value.suggest.deleteRemoteBranch).toBe(false);
+  });
+
+  it('answer a git refresh without a sandbox record with an error, not a crash', async () => {
+    const { uc, deps, worktreeId } = await isolated();
+    const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+    await deps.sandboxes.delete(sandbox?.id ?? '');
+    const r = await uc.refreshWorktreeGit(worktreeId);
+    expect(!r.ok && r.error.code).toBe('SandboxNotRunning');
+  });
+
+  it('keep a fresh isolation report when the git state is saved (and the other way round)', async () => {
+    const { deps, worktreeId } = await isolated();
+    const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+    if (!sandbox?.isolation || !sandbox.git) throw new Error('expected both');
+    const failed = { ...sandbox.isolation, ok: false };
+    await deps.sandboxes.update(sandbox.id, { isolation: failed });
+    await deps.sandboxes.update(sandbox.id, { git: { ...sandbox.git, ahead: 5 } });
+    expect(await deps.sandboxes.getByWorktree(worktreeId)).toMatchObject({ isolation: { ok: false }, git: { ahead: 5 } });
   });
 
   it('report a rejected push so the agent can fetch and rebase', async () => {

@@ -20,7 +20,22 @@ export interface FetchResult {
 export interface PushResult {
   branch: string;
   sha: string;
+  /** The push went through but a follow-up step (sync, status) did not. */
+  warning: string | null;
   git: GitState | null;
+}
+
+/**
+ * Runs a follow-up step after the remote already changed: its failure must not
+ * turn a done fetch or push into a reported failure, so it becomes a warning.
+ */
+export async function afterwards(what: string, step: () => Promise<unknown>): Promise<string | null> {
+  try {
+    await step();
+    return null;
+  } catch (e) {
+    return `${what} failed afterwards: ${e instanceof Error ? e.message : String(e)}`;
+  }
 }
 
 /**
@@ -28,8 +43,6 @@ export interface PushResult {
  * `workspaceGit` for the two strategies).
  */
 export interface WorkspaceGit {
-  /** Isolated clones live in the sandbox, so it must run; mounted ones are on the host. */
-  readonly needsRunningSandbox: boolean;
   /** Reads and records the branch's state; null for a worktree without a branch (the main folder). */
   state(): Promise<GitState | null>;
   /** Brings the remote's branches and tags to the worktree. */
@@ -42,8 +55,8 @@ export interface WorkspaceGit {
 
 /** Stores the state on the worktree's sandbox record and tells the UI. */
 export async function recordGitState(deps: CoreDeps, scope: FeatureScope, git: GitState): Promise<void> {
-  const fresh = await deps.sandboxes.getByWorktree(scope.worktree.id);
-  if (fresh) await deps.sandboxes.save({ ...fresh, git });
+  const sandbox = await deps.sandboxes.getByWorktree(scope.worktree.id);
+  if (sandbox) await deps.sandboxes.update(sandbox.id, { git });
   deps.events.publish({ type: 'SandboxGitChanged', at: git.checkedAt, projectId: scope.project.id, worktreeId: scope.worktree.id });
 }
 

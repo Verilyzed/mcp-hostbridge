@@ -61,6 +61,7 @@ export function GitPanel({ worktree: w, running }: { worktree: WorktreeView; run
       {push.data && (
         <p className="ok-text small" aria-live="polite">
           Pushed <code>{push.data.sha.slice(0, 10)}</code> to origin/{push.data.branch}.
+          {push.data.warning && <span className="error"> {push.data.warning}</span>}
         </p>
       )}
       <ErrorText error={check.error ?? fetchIn.error ?? push.error} />

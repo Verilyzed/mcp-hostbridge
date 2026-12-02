@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { errors, type DomainError } from '../../domain/errors';
-import { err, type Result } from '../../domain/result';
+import type { DomainError } from '../../domain/errors';
+import type { Result } from '../../domain/result';
 import type { CoreDeps } from '../../usecases/deps';
 import { defineTool, type FeatureScope, type HostFeature } from '../host-feature';
-import { type FetchResult, type PushResult, REMOTE, type WorkspaceGit, workspaceGit } from './workspace-git';
+import { type FetchResult, openWorkspaceGit, type PushResult, REMOTE, type WorkspaceGit } from './workspace-git';
 
 const NoInput = z.object({}).strict();
 
@@ -15,12 +15,8 @@ const NoInput = z.object({}).strict();
 export function createGitFeature(deps: CoreDeps): HostFeature {
   /** The worktree's git, once whatever it lives in is reachable. */
   async function withGit<T>(scope: FeatureScope, fn: (git: WorkspaceGit) => Promise<Result<T, DomainError>>): Promise<Result<T, DomainError>> {
-    const git = workspaceGit(deps, scope);
-    if (git.needsRunningSandbox) {
-      const status = scope.sandbox ? await deps.provider.status(scope.sandbox.ref).catch(() => 'unknown' as const) : 'missing';
-      if (status !== 'running') return err(errors.sandboxNotRunning(scope.sandbox?.ref.name ?? scope.worktree.id));
-    }
-    return fn(git);
+    const git = await openWorkspaceGit(deps, scope);
+    return git.ok ? fn(git.value) : git;
   }
 
   return {
@@ -51,7 +47,7 @@ export function createGitFeature(deps: CoreDeps): HostFeature {
           return { argv: ['git', 'push', REMOTE, `${b}:${b}`], summary: `Push ${b} to ${REMOTE} with your git credentials (never forced)` };
         },
         run: (scope) => withGit(scope, (git) => git.push()),
-        report: (r) => `pushed ${r.sha.slice(0, 12)} to ${REMOTE}/${r.branch}`,
+        report: (r) => `pushed ${r.sha.slice(0, 12)} to ${REMOTE}/${r.branch}${r.warning ? `\n${r.warning}` : ''}`,
       }),
     ],
   };

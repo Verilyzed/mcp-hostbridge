@@ -93,7 +93,7 @@ export function provisionWorktree(deps: CoreDeps) {
       if (deps.settings.guestAgent !== null) {
         const guestUser = await bootstrap(deps, sandbox.ref, deps.settings.guestAgent, project.stack.aptPackages);
         sandbox = { ...sandbox, isolation: report, guestUser };
-        await deps.sandboxes.save(sandbox);
+        await deps.sandboxes.update(sandbox.id, { guestUser });
       }
       await done(step);
 

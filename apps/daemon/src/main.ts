@@ -12,6 +12,7 @@ import {
   GUEST_SCRIPT,
   InProcessEventBus,
   type SandboxProvider,
+  withRepoLocks,
 } from '@hostbridge/core';
 import { builtinPalettes } from '@hostbridge/palettes';
 import { FakeSandboxProvider } from '@hostbridge/provider-fake';
@@ -110,7 +111,8 @@ async function main() {
     configStore: new FileProjectConfigStore(),
     runner,
     timers: realTimers,
-    git: new HostGit(runner, hostToolEnv),
+    // Ref-writing git calls run one at a time per repository (worktrees of a project share it).
+    git: withRepoLocks(new HostGit(runner, hostToolEnv)),
     sources: new SqliteSources(db),
     marketplace: new FsMarketplaceReader(runner, join(config.home, 'marketplaces'), hostToolEnv),
     secrets:

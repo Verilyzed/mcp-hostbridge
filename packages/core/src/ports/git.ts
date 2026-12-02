@@ -22,6 +22,12 @@ export interface WorktreeInspection {
   /** Commits on the branch not on its upstream, and the other way round (0 without upstream). */
   ahead: number;
   behind: number;
+  /**
+   * Isolated worktrees: other work in the sandbox's clone that is lost with it
+   * (commits on other local branches or a detached HEAD that are on no remote,
+   * and stashes). Null for mounted worktrees: the host repository keeps those.
+   */
+  sandboxOnly: { commits: number; stashes: number } | null;
 }
 
 export interface BranchList {

@@ -5,28 +5,15 @@ import { type FeatureInfo, FeatureSettings, featurePaletteId, NO_FEATURE_SETTING
 import type { Project } from '../domain/project';
 import { err, ok, type Result } from '../domain/result';
 import type { GitState } from '../domain/sandbox';
-import { workspaceGit } from '../features/git/workspace-git';
+import { openWorkspaceGit } from '../features/git/workspace-git';
 import type { AnyFeatureTool, FeatureScope, HostFeature } from '../features/host-feature';
 import { pullRequestOf } from '../features/pull-requests/pull-requests-feature';
 import { createHostFeatures } from '../features/registry';
 import type { PullRequest } from '../ports/pull-requests';
 import type { CoreDeps } from './deps';
 import { type AgentContext, createRunEngine, DecisionGate } from './run-engine';
+import { SerialQueue } from './serial-queue';
 import { toDomainError } from './shared';
-
-/** Runs one job per key at a time, in call order (git operations on one worktree must not interleave). */
-class SerialQueue {
-  readonly #tails = new Map<string, Promise<unknown>>();
-  run<T>(key: string, job: () => Promise<T>): Promise<T> {
-    const next = (this.#tails.get(key) ?? Promise.resolve()).then(job, job);
-    const tail = next.catch(() => {});
-    this.#tails.set(key, tail);
-    void tail.then(() => {
-      if (this.#tails.get(key) === tail) this.#tails.delete(key);
-    });
-    return next;
-  }
-}
 
 interface ToolEntry {
   feature: HostFeature;
@@ -208,15 +195,10 @@ export function hostFeatureUseCases(deps: CoreDeps, gate: DecisionGate = new Dec
     async refreshWorktreeGit(worktreeId: string): Promise<Result<GitState | null, DomainError>> {
       const loaded = await loadScope(worktreeId);
       if (!loaded.ok) return loaded;
-      const git = workspaceGit(deps, loaded.value);
-      if (git.needsRunningSandbox) {
-        const sandbox = loaded.value.sandbox;
-        if (!sandbox || (await deps.provider.status(sandbox.ref).catch(() => 'unknown')) !== 'running') {
-          return err(errors.sandboxNotRunning(sandbox?.ref.name ?? worktreeId));
-        }
-      }
+      const git = await openWorkspaceGit(deps, loaded.value);
+      if (!git.ok) return git;
       try {
-        return ok(await queue.run(worktreeId, () => git.state()));
+        return ok(await queue.run(worktreeId, () => git.value.state()));
       } catch (e) {
         return err(toDomainError('git.status', e));
       }

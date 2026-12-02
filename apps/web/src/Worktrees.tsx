@@ -757,8 +757,10 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
   const i = preview.data?.inspection;
   const inspectionError = preview.data?.inspectionError ?? null;
   // In an isolated sandbox, unpushed commits are lost with it; on the host only when the branch goes too.
+  const elsewhere = (i?.sandboxOnly?.commits ?? 0) + (i?.sandboxOnly?.stashes ?? 0);
   const losesWork =
-    !!inspectionError || (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || ((isolated || opts.deleteBranch) && i.unpushed > 0)));
+    !!inspectionError ||
+    (!!i && (i.uncommitted.length > 0 || i.untracked.length > 0 || elsewhere > 0 || ((isolated || opts.deleteBranch) && i.unpushed > 0)));
   const where = isolated ? ' in the sandbox' : '';
   return (
     <div className="preview">
@@ -818,6 +820,19 @@ function DeleteWorktree({ worktree: w }: { worktree: WorktreeView }) {
                   </>
                 )}
               </li>
+              {i.sandboxOnly && (
+                <li className={elsewhere ? 'bad' : 'ok'}>
+                  <span aria-hidden="true">{elsewhere ? '✗' : '✓'}</span>{' '}
+                  {elsewhere
+                    ? [
+                        i.sandboxOnly.commits ? `${i.sandboxOnly.commits} commit(s) on other branches` : null,
+                        i.sandboxOnly.stashes ? `${i.sandboxOnly.stashes} stash(es)` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' and ') + ' exist only in the sandbox (Push first pushes only this branch)'
+                    : 'No other branches or stashes in the sandbox'}
+                </li>
+              )}
               {i.merged ? (
                 <li className="ok">
                   <span aria-hidden="true">✓</span> Merged into the default branch

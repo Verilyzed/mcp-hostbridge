@@ -98,6 +98,13 @@ if git rev-parse -q --verify "refs/heads/$b" >/dev/null; then
   if [ -n "$main" ] && git rev-parse -q --verify "refs/remotes/origin/$main" >/dev/null \\
     && git merge-base --is-ancestor "refs/heads/$b" "refs/remotes/origin/$main"; then echo "merged=yes"; else echo "merged=no"; fi
 fi
+# Everything else only this clone has: commits on other branches or a detached HEAD, and stashes.
+set -- --branches
+if git rev-parse -q --verify HEAD >/dev/null; then set -- "$@" HEAD; fi
+set -- "$@" --not --remotes
+if git rev-parse -q --verify "refs/heads/$b" >/dev/null; then set -- "$@" "refs/heads/$b"; fi
+if n=$(git rev-list --count "$@" 2>/dev/null); then echo "otherunpushed=$n"; fi
+if s=$(git stash list 2>/dev/null); then echo "stashes=$(printf '%s' "$s" | grep -c . || true)"; fi
 git status --porcelain=v1 --untracked-files=all 2>/dev/null | head -n 500 | sed 's/^/file=/'
 git for-each-ref --format='ref=%(objectname) %(refname)' refs/remotes refs/tags
 echo "end=v1"
@@ -126,6 +133,10 @@ export interface SandboxGitStatus {
   unpushed: number;
   /** The branch is contained in `origin/<default branch>`. */
   merged: boolean;
+  /** Commits on other local branches or a detached HEAD that are on no remote; null if they could not be counted. */
+  otherUnpushed: number | null;
+  /** Stash entries; null if they could not be counted. */
+  stashes: number | null;
   /** Changed tracked files, as `XY path`. */
   uncommitted: string[];
   untracked: string[];
@@ -137,6 +148,8 @@ const count = (v: string | undefined) => {
   const n = Number.parseInt(v ?? '', 10);
   return Number.isFinite(n) && n >= 0 ? n : 0;
 };
+
+const countOrNull = (v: string | undefined) => (v !== undefined && /^\d+$/.test(v) ? Number(v) : null);
 
 /** Parses `statusArgv` output; null when it is incomplete or malformed. */
 export function parseSandboxGitStatus(stdout: string): SandboxGitStatus | null {
@@ -152,6 +165,8 @@ export function parseSandboxGitStatus(stdout: string): SandboxGitStatus | null {
     behind: 0,
     unpushed: 0,
     merged: false,
+    otherUnpushed: null,
+    stashes: null,
     uncommitted: [],
     untracked: [],
     refs: [],
@@ -178,6 +193,8 @@ export function parseSandboxGitStatus(stdout: string): SandboxGitStatus | null {
   status.behind = count(one.get('behind'));
   status.unpushed = count(one.get('unpushed'));
   status.merged = one.get('merged') === 'yes';
+  status.otherUnpushed = countOrNull(one.get('otherunpushed'));
+  status.stashes = countOrNull(one.get('stashes'));
   return status;
 }
 

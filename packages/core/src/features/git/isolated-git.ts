@@ -19,7 +19,7 @@ import {
 import type { CoreDeps } from '../../usecases/deps';
 import { resolveBranchStart } from '../../usecases/shared';
 import type { FeatureScope } from '../host-feature';
-import { type FetchResult, type PushResult, recordGitState, REMOTE, storedGitState, type WorkspaceGit } from './git-common';
+import { afterwards, type FetchResult, type PushResult, recordGitState, REMOTE, storedGitState, type WorkspaceGit } from './git-common';
 
 /**
  * Git of an isolated worktree: the sandbox holds its own clone in /workspace;
@@ -98,7 +98,6 @@ async function withTemp<T>(deps: CoreDeps, label: string, fn: (path: string) => 
 }
 
 export class IsolatedWorkspaceGit implements WorkspaceGit {
-  readonly needsRunningSandbox = true;
   readonly #clone: SandboxClone;
 
   constructor(
@@ -130,6 +129,8 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
 
   async inspect(): Promise<WorktreeInspection> {
     const s = await this.#status();
+    // The sandbox is the only copy: what cannot be counted cannot be promised.
+    if (s.otherUnpushed === null || s.stashes === null) throw new Error("the sandbox's other branches and stashes could not be counted");
     return {
       uncommitted: s.uncommitted,
       untracked: s.untracked,
@@ -139,6 +140,7 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
       head: s.head,
       ahead: s.ahead,
       behind: s.behind,
+      sandboxOnly: { commits: s.otherUnpushed, stashes: s.stashes },
     };
   }
 
@@ -204,8 +206,8 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
     const outcome = await this.deps.git.pushRef(this.#repo, REMOTE, from, branch);
     if (!outcome.ok) return err(errors.pushRejected(outcome.rejected, outcome.message));
     // The host's origin/<branch> moved: mirror it (and anything else new) into the sandbox.
-    await this.#syncRefs();
-    return ok({ branch, sha: outcome.sha, git: await storedGitState(this.deps, this.scope.worktree.id) });
+    const warning = await afterwards('Updating the sandbox (run git_fetch)', () => this.#syncRefs());
+    return ok({ branch, sha: outcome.sha, warning, git: await storedGitState(this.deps, this.scope.worktree.id) });
   }
 }
 

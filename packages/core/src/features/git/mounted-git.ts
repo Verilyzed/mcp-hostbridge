@@ -4,7 +4,7 @@ import type { GitState } from '../../domain/sandbox';
 import type { WorktreeInspection } from '../../ports/git';
 import type { CoreDeps } from '../../usecases/deps';
 import type { FeatureScope } from '../host-feature';
-import { type FetchResult, type PushResult, recordGitState, REMOTE, storedGitState, type WorkspaceGit } from './git-common';
+import { afterwards, type FetchResult, type PushResult, recordGitState, REMOTE, storedGitState, type WorkspaceGit } from './git-common';
 
 /**
  * Git of a mounted worktree: the worktree folder is a git worktree of the host
@@ -12,7 +12,6 @@ import { type FetchResult, type PushResult, recordGitState, REMOTE, storedGitSta
  * sandbox sees new `origin/*` refs at once through the shared `.git`.
  */
 export class MountedWorkspaceGit implements WorkspaceGit {
-  readonly needsRunningSandbox = false;
 
   constructor(
     private readonly deps: CoreDeps,
@@ -60,7 +59,8 @@ export class MountedWorkspaceGit implements WorkspaceGit {
     }
     const after = await this.#refs();
     const updatedRefs = [...new Set([...before.keys(), ...after.keys()])].filter((ref) => before.get(ref) !== after.get(ref)).length;
-    return { remoteFetched, warning, updatedRefs, git: await this.state() };
+    warning ??= await afterwards('Reading the git state', () => this.state());
+    return { remoteFetched, warning, updatedRefs, git: await storedGitState(this.deps, this.scope.worktree.id) };
   }
 
   async push(): Promise<Result<PushResult, DomainError>> {
@@ -71,7 +71,8 @@ export class MountedWorkspaceGit implements WorkspaceGit {
     }
     const outcome = await this.deps.git.pushRef(this.#repo, REMOTE, `refs/heads/${branch}`, branch, { setUpstream: true });
     if (!outcome.ok) return err(errors.pushRejected(outcome.rejected, outcome.message));
-    return ok({ branch, sha: outcome.sha, git: await this.state() });
+    const warning = await afterwards('Reading the git state', () => this.state());
+    return ok({ branch, sha: outcome.sha, warning, git: await storedGitState(this.deps, this.scope.worktree.id) });
   }
 
   async #refs(): Promise<Map<string, string>> {

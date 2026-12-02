@@ -36,6 +36,7 @@ export { paramsJsonSchema } from './usecases/effective-commands';
 export * from './domain/host-feature';
 export * from './ports/pull-requests';
 export { type FetchResult, type PushResult } from './features/git/git-common';
+export { withRepoLocks } from './features/git/locked-git';
 export { hostbridgeRefPrefix } from './features/git/isolated-git';
 export { parseGitHubRemote } from './features/pull-requests/github-remote';
 export type { AgentToolInfo } from './usecases/host-features';

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { branchNameProblem, parseIsolationProbe, worktreeFolder } from '../src';
 import { harness } from './harness';
 
-const NO_COUNTS = { head: null, ahead: 0, behind: 0 };
+const NO_COUNTS = { head: null, ahead: 0, behind: 0, sandboxOnly: null };
 
 async function project() {
   const h = harness();

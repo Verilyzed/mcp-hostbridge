@@ -22,6 +22,7 @@ import {
   GitState,
   NO_FEATURE_SETTINGS,
   type SandboxRepository,
+  type SandboxUpdate,
   type Worktree,
   type WorktreeRepository,
 } from '@hostbridge/core';
@@ -122,6 +123,13 @@ export class SqliteSandboxes implements SandboxRepository {
       createdAt: sandbox.createdAt,
     };
     await this.db.insert(sandboxes).values(row).onConflictDoUpdate({ target: sandboxes.id, set: row });
+  }
+  async update(id: string, fields: SandboxUpdate) {
+    const set: Partial<SandboxRow> = {};
+    if (fields.isolation !== undefined) set.isolation = fields.isolation;
+    if (fields.git !== undefined) set.git = fields.git;
+    if (fields.guestUser !== undefined) set.guestUser = fields.guestUser;
+    if (Object.keys(set).length) await this.db.update(sandboxes).set(set).where(eq(sandboxes.id, id));
   }
   async delete(id: string) {
     await this.db.delete(sandboxes).where(eq(sandboxes.id, id));

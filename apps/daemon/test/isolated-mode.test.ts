@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FetchResult, PushResult } from '@hostbridge/core';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -56,6 +56,16 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     expect(git(ws, 'config', 'user.name')).toBe('Dev Host');
     expect(git(ws, 'config', 'remote.origin.url')).toBe('hostbridge://origin');
     expect(git(ws, 'config', '--get-regexp', '.').split('\n').filter((l) => /credential|insteadof|sshcommand/i.test(l))).toEqual([]);
+  });
+
+  it('stores git state and isolation report without one undoing the other (SQLite)', async () => {
+    const sandbox = await ctx.deps.sandboxes.getByWorktree(worktreeId);
+    if (!sandbox?.isolation || !sandbox.git) throw new Error('expected both');
+    await ctx.deps.sandboxes.update(sandbox.id, { isolation: { ...sandbox.isolation, ok: false } });
+    await ctx.deps.sandboxes.update(sandbox.id, { git: { ...sandbox.git, ahead: 7 } });
+    expect(await ctx.deps.sandboxes.getByWorktree(worktreeId)).toMatchObject({ isolation: { ok: false }, git: { ahead: 7 }, guestUser: sandbox.guestUser });
+    await ctx.deps.sandboxes.update(sandbox.id, { isolation: sandbox.isolation, git: sandbox.git });
+    await ctx.deps.sandboxes.update('sbx_gone', { git: sandbox.git }); // no-op
   });
 
   it('offers no host commands to an isolated sandbox', async () => {
@@ -133,6 +143,32 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     expect(!r.ok && r.error).toMatchObject({ code: 'PushRejected', reason: 'non-fast-forward' });
     const runs = await ctx.uc.listRuns(projectId);
     expect(runs.find((x) => x.commandId === 'git_push' && x.decision === 'user')).toMatchObject({ status: 'finished', exitCode: 1 });
+  });
+
+  it('counts commits on other branches and stashes in the sandbox before deleting (it is the only copy)', async () => {
+    const created = await ctx.uc.createWorktree(projectId, 'feature/side', undefined, 'isolated');
+    if (!created.ok) throw new Error(created.error.message);
+    await ctx.tasks.idle();
+    const id = created.value.id;
+    const ws = await f.workspace(id);
+    const clean = await ctx.uc.previewWorktreeDeletion(id);
+    expect(clean.ok && clean.value.inspection).toMatchObject({ unpushed: 0, sandboxOnly: { commits: 0, stashes: 0 } });
+
+    // The agent commits on another branch, goes back, and stashes an edit.
+    git(ws, 'checkout', '-q', '-b', 'experiment');
+    await f.commit(ws, 'experiment.txt');
+    git(ws, 'checkout', '-q', 'feature/side');
+    await f.commit(ws, 'tracked.txt');
+    git(ws, 'push', '-q', '.', 'feature/side:refs/remotes/origin/feature/side'); // as if pushed
+    writeFileSync(join(ws, 'tracked.txt'), 'edited\n');
+    git(ws, '-c', 'user.name=a', '-c', 'user.email=a@b', 'stash', '-q');
+
+    const preview = await ctx.uc.previewWorktreeDeletion(id);
+    if (!preview.ok) throw new Error(preview.error.message);
+    expect(preview.value.inspection).toMatchObject({ unpushed: 0, uncommitted: [], sandboxOnly: { commits: 1, stashes: 1 } });
+    const refused = await ctx.uc.deleteWorktree(id, { deleteBranch: false, deleteRemoteBranch: false, discardChanges: false });
+    expect(!refused.ok && refused.error.message).toMatch(/1 commit\(s\) on other branches in the sandbox, 1 stash\(es\)/);
+    expect((await ctx.uc.deleteWorktree(id, { deleteBranch: false, deleteRemoteBranch: false, discardChanges: true })).ok).toBe(true);
   });
 
   it('checks the sandbox before deleting and cleans up the hidden refs', async () => {

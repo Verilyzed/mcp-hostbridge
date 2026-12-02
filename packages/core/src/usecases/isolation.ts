@@ -25,7 +25,7 @@ export async function runIsolationCheck(
       detail: `Probe exited with ${result.exitCode}: ${result.stderr.trim().slice(0, 300)}`,
     });
   }
-  await deps.sandboxes.save({ ...sandbox, isolation: report });
+  await deps.sandboxes.update(sandbox.id, { isolation: report });
   deps.events.publish({
     type: 'SandboxIsolationChecked',
     at: report.checkedAt,

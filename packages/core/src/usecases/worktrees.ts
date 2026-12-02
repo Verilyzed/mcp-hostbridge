@@ -46,7 +46,17 @@ export interface BranchOverview {
 }
 
 const MAX_SUGGESTIONS = 1000;
-const NOTHING_TO_LOSE: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: false, upstream: null, head: null, ahead: 0, behind: 0 };
+const NOTHING_TO_LOSE: WorktreeInspection = {
+  uncommitted: [],
+  untracked: [],
+  unpushed: 0,
+  merged: false,
+  upstream: null,
+  head: null,
+  ahead: 0,
+  behind: 0,
+  sandboxOnly: null,
+};
 /** New branches start from this branch when the repository has it (git-flow style). */
 export const NEW_BRANCH_BASE = 'develop';
 
@@ -265,7 +275,8 @@ export function worktreeUseCases(deps: CoreDeps) {
         // An isolated worktree has no host branch to delete; its branch lives in the sandbox and on the remote.
         suggest: {
           deleteBranch: wt.mode === 'mounted' && !inspectionError && inspection.unpushed === 0,
-          deleteRemoteBranch: inspection.merged && inspection.upstream !== null,
+          // Isolated: "merged" is the sandbox's own claim, so it never pre-ticks deleting the remote branch.
+          deleteRemoteBranch: wt.mode === 'mounted' && inspection.merged && inspection.upstream !== null,
         },
       });
     },
@@ -291,8 +302,12 @@ export function worktreeUseCases(deps: CoreDeps) {
         const losing: string[] = [];
         if (inspection.uncommitted.length) losing.push(`${inspection.uncommitted.length} uncommitted change(s)`);
         if (inspection.untracked.length) losing.push(`${inspection.untracked.length} untracked file(s)`);
-        if (wt.mode === 'isolated' && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only in the sandbox`);
-        else if (opts.deleteBranch && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only on this branch`);
+        if (wt.mode === 'isolated') {
+          // The sandbox is the only copy of everything in it.
+          if (inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only in the sandbox`);
+          if (inspection.sandboxOnly?.commits) losing.push(`${inspection.sandboxOnly.commits} commit(s) on other branches in the sandbox`);
+          if (inspection.sandboxOnly?.stashes) losing.push(`${inspection.sandboxOnly.stashes} stash(es) in the sandbox`);
+        } else if (opts.deleteBranch && inspection.unpushed > 0) losing.push(`${inspection.unpushed} commit(s) that exist only on this branch`);
         if (losing.length && !opts.discardChanges) return err(errors.worktreeDirty(worktreeId, losing.join(', ')));
       }
 

@@ -194,7 +194,7 @@ export class HostGit implements GitPort {
       const counts = await this.#raw(worktreePath, ['rev-list', '--left-right', '--count', `${ref}...${tracking}`]);
       if (counts.exitCode === 0) [ahead = 0, behind = 0] = counts.stdout.trim().split(/\s+/).map((n) => Number.parseInt(n, 10) || 0);
     }
-    return { uncommitted, untracked, unpushed, merged, upstream, head, ahead, behind };
+    return { uncommitted, untracked, unpushed, merged, upstream, head, ahead, behind, sandboxOnly: null };
   }
 
   /** Commits that exist only on this branch: deleting the branch would lose them. */

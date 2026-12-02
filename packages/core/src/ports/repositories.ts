@@ -24,8 +24,15 @@ export interface WorktreeRepository {
 export interface SandboxRepository {
   getByWorktree(worktreeId: string): Promise<Sandbox | null>;
   save(sandbox: Sandbox): Promise<void>;
+  /**
+   * Changes only the given fields, so writers of different fields (isolation
+   * check, git state) never undo each other. No-op when the sandbox is gone.
+   */
+  update(id: string, fields: SandboxUpdate): Promise<void>;
   delete(id: string): Promise<void>;
 }
+
+export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'git' | 'guestUser'>>;
 
 export interface StoredPalette {
   palette: Palette;

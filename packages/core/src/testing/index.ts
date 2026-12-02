@@ -15,6 +15,7 @@ import type {
   PaletteRepository,
   ProjectRepository,
   SandboxRepository,
+  SandboxUpdate,
   StoredPalette,
   WorktreeRepository,
 } from '../ports/repositories';
@@ -76,6 +77,12 @@ export class InMemorySandboxes implements SandboxRepository {
   }
   async save(sandbox: Sandbox) {
     this.rows.set(sandbox.id, clone(sandbox));
+  }
+  async update(id: string, fields: SandboxUpdate) {
+    const row = this.rows.get(id);
+    if (!row) return;
+    const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    this.rows.set(id, clone({ ...row, ...set }));
   }
   async delete(id: string) {
     this.rows.delete(id);
@@ -246,7 +253,7 @@ export class FakeGit implements GitPort {
   /** Remote-tracking branches, e.g. `origin/feature/x`. */
   remoteBranches: { remote: string; branch: string }[] = [];
   readonly calls: string[] = [];
-  inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null, head: 'c'.repeat(40), ahead: 0, behind: 0 };
+  inspection: WorktreeInspection = { uncommitted: [], untracked: [], unpushed: 0, merged: true, upstream: null, head: 'c'.repeat(40), ahead: 0, behind: 0, sandboxOnly: null };
   remoteUrlValue = 'git@github.com:acme/shop.git';
   failOnce: Partial<Record<'add' | 'remove' | 'deleteBranch' | 'deleteRemote' | 'inspect', string>> = {};
 
