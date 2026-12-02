@@ -1,0 +1,64 @@
+# HostBridge features
+
+A short list of what HostBridge can do. Details are in [design.md](design.md).
+
+## Projects and sandboxes
+
+- Add a project folder; HostBridge creates a sandbox (an OrbStack VM) for it.
+- Every sandbox is checked before use: it may see only what it is meant to see.
+- Start and stop sandboxes.
+- Stack detection suggests command palettes and system packages.
+
+## Worktrees (one per ticket)
+
+- Create a worktree with its own sandbox from a branch name, new or existing.
+- Branch suggestions while typing; new branches start from `develop` (else the default branch).
+- Delete a worktree in one click; HostBridge shows first what would be lost.
+- Two modes per worktree:
+  - **Mounted:** a folder on your Mac is shared with the sandbox. Host commands available.
+  - **Isolated:** the sandbox has its own copy of the code; nothing on your Mac is shared. No host commands.
+- Each project has a default mode for new worktrees.
+
+## Git and pull requests (host features)
+
+- Fetch and push the worktree's branch with your credentials on the Mac; the sandbox never gets them.
+- Pushes go only to the worktree's own branch and are never forced.
+- Pull requests on GitHub: open, view, check CI, comment (uses your `gh` login).
+- Git panel on each worktree: what is to push, what is new on origin, what is uncommitted.
+- Per project: turn features on or off, and choose whether the agent's calls ask first.
+
+## Claude in the sandbox
+
+- Log in once on the Mac; every sandbox starts Claude logged in (also a plain `claude` in any terminal).
+- Per project: use the shared login or log in per sandbox.
+- The login is never stored in the sandbox.
+
+## Host commands (mounted worktrees)
+
+- The agent can run approved commands on your Mac (builds, simulators, Docker, …) over MCP.
+- Commands come from palettes: import, export, install from a marketplace.
+- Per command: run automatically, ask first, or deny.
+- The agent can ask for a new command; you run it once, keep it, edit it, or deny it.
+- Project settings live in `.hostbridge/project.json` and only apply after you accept them.
+
+## Approvals and audit
+
+- Approvals appear in the web app, as Mac notifications, and in VS Code.
+- Audit log of every command and host feature call, with filters.
+
+## Editors
+
+- Open a worktree in VS Code (mounted: its folder; isolated: over SSH into the sandbox).
+- HostBridge checks that the SSH connection forwards nothing into the sandbox.
+- VS Code extension: open Claude, switch worktree, create worktrees, approvals view, sandbox status.
+
+## Finding things
+
+- Search, filter (state, sandbox, mode) and sort worktrees; fold them into one row each.
+- Search projects; `⌘K` jumps to any project or worktree.
+- Deep links to a worktree; optional browser notifications; tab title shows waiting approvals.
+
+## Planned
+
+- Dev tools in sandboxes: project toolchains installed automatically, templates for fast new sandboxes (phase 8).
+- Docker as a second sandbox provider (phase 9).

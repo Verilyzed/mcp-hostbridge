@@ -1,6 +1,6 @@
 # HostBridge
 
-HostBridge runs AI coding agents inside isolated VMs next to your project folders, and will let them run only the host commands you approve over MCP. The full design is in [docs/design.md](docs/design.md).
+HostBridge runs AI coding agents inside isolated VMs next to your project folders, and will let them run only the host commands you approve over MCP. A short feature list is in [docs/features.md](docs/features.md); the full design is in [docs/design.md](docs/design.md).
 
 **Status: phase 2 (editor and worktrees).** Add a project folder; HostBridge creates an isolated OrbStack machine that mounts only that folder at `/workspace`, proves it, installs Claude Code, and connects it to a `hostbridge` MCP server. Claude can then run the host commands you allow (palettes), with approvals and an audit log.
 
