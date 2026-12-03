@@ -2,8 +2,8 @@ import { FsMarketplaceReader } from '../src/adapters/marketplace';
 import { FileProjectValues } from '../src/adapters/project-values';
 import { baseEnv, NodeProcessRunner, NodeProcessSupervisor } from '../src/adapters/process-runner';
 import { DirTempFiles, sha256Hasher } from '../src/adapters/system';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type CoreDeps, createUseCases, InProcessEventBus } from '@hostbridge/core';
 import {
@@ -33,6 +33,18 @@ import {
 } from '../src/adapters/sqlite/repositories';
 import type { ProcessRunner } from '@hostbridge/core';
 
+/**
+ * Where a test's temp folder goes. Tests with real folders add them as projects,
+ * and HostBridge refuses system folders: on macOS `tmpdir()` is /private/var/folders,
+ * which is one. There the folder goes under a visible folder in the home directory
+ * (a hidden one is refused too). `HB_TEST_TMP` overrides both.
+ */
+export function testTmpRoot(realFolders: boolean): string {
+  const root = process.env.HB_TEST_TMP ?? (realFolders && process.platform === 'darwin' ? join(homedir(), 'hostbridge-test-tmp') : tmpdir());
+  mkdirSync(root, { recursive: true });
+  return root;
+}
+
 /** Real SQLite in a temp dir, fake provider, deterministic tasks. Folders: fake unless `realFolders`. */
 export async function daemonDeps(
   opts: {
@@ -45,7 +57,7 @@ export async function daemonDeps(
     realMarketplace?: boolean;
   } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'hb-daemon-'));
+  const dir = mkdtempSync(join(testTmpRoot(opts.realFolders === true), 'hb-daemon-'));
   const { db, close } = await openDatabase(join(dir, 'test.db'));
   const tasks = new ManualTasks();
   const provider = new FakeSandboxProvider(opts.provider);
