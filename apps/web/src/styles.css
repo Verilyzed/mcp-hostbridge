@@ -230,16 +230,6 @@ input.search { min-width: 220px; flex: 1; }
 .section-meta { font-weight: 400; }
 .fold-body { display: grid; gap: 12px; min-width: 0; }
 
-/* Section bar */
-.section-bar {
-  position: sticky; top: 0; z-index: 5; display: flex; gap: 2px; flex-wrap: wrap;
-  padding: 6px; margin: -6px 0; background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(6px); border-radius: var(--radius);
-}
-.section-bar button { color: var(--fg); }
-.section-bar .count { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.section-bar .hot .count { color: var(--warn); font-weight: 600; }
-
 /* Worktree list */
 .worktree-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .worktree.folded { padding-block: 10px; }
@@ -393,3 +383,30 @@ details.palette-group[open] > summary .fold-title::before { transform: rotate(90
 details.palette-group.attention > summary .fold-title strong { color: var(--bad); }
 .fold-actions { flex-shrink: 0; }
 .fold-body { display: grid; gap: 6px; padding-top: 6px; }
+
+/* Project tabs */
+.project-tabs {
+  position: sticky; top: 0; z-index: 5; display: flex; gap: 2px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line); background: var(--bg);
+}
+.project-tab {
+  padding: 8px 14px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.project-tab:hover { color: var(--fg); }
+.project-tab[aria-current='page'] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.project-tab .count { margin-left: 6px; color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 400; }
+.project-tab.hot .count, .project-tab.warn .count { color: var(--warn); font-weight: 600; }
+
+/* Project settings: sections side by side */
+.settings-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 20px; align-items: start; }
+.settings-nav { display: grid; gap: 2px; position: sticky; top: 52px; }
+.settings-nav a { padding: 6px 10px; border-radius: var(--radius); color: var(--muted); text-decoration: none; }
+.settings-nav a:hover { color: var(--fg); }
+.settings-nav a[aria-current='page'] { color: var(--fg); background: var(--sunken); font-weight: 600; }
+.settings-nav .hot-count { color: var(--warn); font-weight: 700; }
+.settings-body { min-width: 0; }
+@media (max-width: 720px) {
+  .settings-layout { grid-template-columns: 1fr; }
+  .settings-nav { position: static; display: flex; flex-wrap: wrap; }
+}
+.panel.danger { border-color: var(--bad); }

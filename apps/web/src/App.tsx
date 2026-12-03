@@ -5,6 +5,7 @@ import { api } from './api';
 import { LONG_RUN_MS, notify } from './notify';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
+import { parseRoute, type Route } from './routes';
 import { RequestRow } from './Requests';
 import { SettingsPage } from './SettingsPage';
 import { Argv, Chip, ErrorText, Highlight, time } from './ui';
@@ -67,16 +68,8 @@ function notifyFor(e: DomainEvent, qc: QueryClient) {
   }
 }
 
-type Route =
-  | { page: 'projects' }
-  | { page: 'project'; id: string; worktree: string | null }
-  | { page: 'settings' };
 function parseHash(): Route {
-  const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
-  const [, page, id] = path.split('/');
-  if (page === 'project' && id) return { page: 'project', id, worktree: new URLSearchParams(query).get('worktree') };
-  if (page === 'settings') return { page: 'settings' };
-  return { page: 'projects' };
+  return parseRoute(location.hash);
 }
 function useRoute(): Route {
   const [route, setRoute] = useState(parseHash);
@@ -139,7 +132,7 @@ export function App() {
       <main className="wrap">
         <Approvals />
         {route.page === 'projects' && <ProjectsPage provider={provider.data} />}
-        {route.page === 'project' && <ProjectPage key={route.id} id={route.id} focusWorktree={route.worktree} />}
+        {route.page === 'project' && <ProjectPage key={route.id} id={route.id} tab={route.tab} sub={route.sub} focusWorktree={route.worktree} />}
         {route.page === 'settings' && <SettingsPage />}
       </main>
       {jumping && <JumpTo onClose={() => setJumping(false)} />}

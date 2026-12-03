@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { createContext, type ReactNode, useCallback, useContext, useState } from 'react';
 import { useStored } from './storage';
 import { highlightParts } from './worktree-list';
 
@@ -143,11 +143,13 @@ export function useCopy(): [string | null, (text: string) => void] {
   return [copied, copy];
 }
 
-const OPEN_SECTION = 'hostbridge:open-section';
-
-/** Opens a FoldSection by id and scrolls to it (used by the section bar). */
-export function openSection(id: string) {
-  window.dispatchEvent(new CustomEvent(OPEN_SECTION, { detail: id }));
+/**
+ * Inside a page of its own (a project tab, a settings section) a section needs
+ * no fold: wrap it in this and FoldSection renders a plain, always-open panel.
+ */
+const FlatContext = createContext(false);
+export function FlatSections({ children }: { children: ReactNode }) {
+  return <FlatContext.Provider value={true}>{children}</FlatContext.Provider>;
 }
 
 /** A panel whose body folds; open/closed is remembered per viewer. */
@@ -168,28 +170,24 @@ export function FoldSection({
   attention?: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useStored(`section:${id}`, defaultOpen);
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const on = (e: Event) => {
-      if ((e as CustomEvent<string>).detail !== id) return;
-      setOpen(true);
-      requestAnimationFrame(() => ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-    };
-    window.addEventListener(OPEN_SECTION, on);
-    return () => window.removeEventListener(OPEN_SECTION, on);
-  }, [id, setOpen]);
+  const flat = useContext(FlatContext);
+  const [stored, setOpen] = useStored(`section:${id}`, defaultOpen);
+  const open = flat || stored;
   const bodyId = `section-body-${id}`;
   return (
-    <section ref={ref} className={`panel fold${attention ? ' attention' : ''}`} id={`section-${id}`}>
+    <section className={`panel fold${attention ? ' attention' : ''}`} id={`section-${id}`}>
       <div className="section-head">
         <h2>
-          <button type="button" className="fold-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
-            <span className="caret" aria-hidden="true">
-              {open ? '▾' : '▸'}
-            </span>
-            {title}
-          </button>
+          {flat ? (
+            title
+          ) : (
+            <button type="button" className="fold-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+              <span className="caret" aria-hidden="true">
+                {open ? '▾' : '▸'}
+              </span>
+              {title}
+            </button>
+          )}
           {meta && <span className="muted small section-meta">{meta}</span>}
         </h2>
         {open && actions}
