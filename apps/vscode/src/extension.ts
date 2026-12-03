@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { type ApprovalRequest, FEATURE_TOOL_NAMES, type ProjectView, type WorkspaceMode, type WorktreeLookup } from '@hostbridge/core';
+import { FALLBACK_GRACE_MS, shouldPopUp } from './approval-routing';
 import { ApiError, HostBridgeClient, readDiscovery } from './client';
 import { checkCredentialBridge, credentialBridgesOn, openSandboxTerminal, openSandboxWindow, sandboxSshHost } from './sandbox-window';
 
@@ -20,6 +21,8 @@ export function activate(context: vscode.ExtensionContext) {
   let current: WorktreeLookup | null = null;
   let warnedVersion = false;
   const seen = new Set<string>();
+  const firstSeen = new Map<string, number>();
+  let pending = new Set<string>();
   const abort = new AbortController();
   context.subscriptions.push({ dispose: () => abort.abort() });
 
@@ -83,11 +86,21 @@ export function activate(context: vscode.ExtensionContext) {
     }
     const list = c ? await c.approvals().catch(() => []) : [];
     approvals.set(list);
+    pending = new Set(list.map((a) => a.id));
+    const now = Date.now();
     for (const a of list) {
       if (seen.has(a.id)) continue;
-      seen.add(a.id);
-      void notifyApproval(a);
+      const first = firstSeen.get(a.id) ?? now;
+      firstSeen.set(a.id, first);
+      if (shouldPopUp({ approvalWorktreeId: a.worktreeId, windowWorktreeId: current?.worktree.id ?? null, firstSeenMs: first, nowMs: now })) {
+        seen.add(a.id);
+        void notifyApproval(a);
+      } else {
+        // Not this window's request: look again when the grace period is over.
+        setTimeout(() => void refresh(), FALLBACK_GRACE_MS + 100).unref?.();
+      }
     }
+    for (const id of firstSeen.keys()) if (!pending.has(id)) firstSeen.delete(id);
   }
 
   async function notifyApproval(a: ApprovalRequest) {
@@ -99,6 +112,10 @@ export function activate(context: vscode.ExtensionContext) {
       'Deny',
     );
     if (!choice || !client) return;
+    if (!pending.has(a.id)) {
+      void vscode.window.showInformationMessage('HostBridge: this request was already decided in another window.');
+      return;
+    }
     await client.decide(a.id, choice === 'Run it').catch((e) => vscode.window.showErrorMessage(String(e.message ?? e)));
     void refresh();
   }
