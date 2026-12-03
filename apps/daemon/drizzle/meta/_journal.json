@@ -78,6 +78,13 @@
       "when": 1796293568733,
       "tag": "0010_shared_sandboxes",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796298541321,
+      "tag": "0011_sandbox_state",
+      "breakpoints": true
     }
   ]
 }

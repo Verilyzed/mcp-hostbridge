@@ -90,6 +90,9 @@ export class InMemorySandboxes implements SandboxRepository {
   async listByProject(projectId: string) {
     return [...this.rows.values()].filter((s) => s.projectId === projectId).map(clone);
   }
+  async listByState(states: readonly Sandbox['state'][]) {
+    return [...this.rows.values()].filter((s) => states.includes(s.state)).map(clone);
+  }
   async save(sandbox: Sandbox) {
     this.rows.set(sandbox.id, clone(sandbox));
   }

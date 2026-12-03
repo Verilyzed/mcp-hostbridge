@@ -644,7 +644,16 @@ Sessions and background commands in them end. Code and git state stay.
      - Deleting a worktree of a shared sandbox removes its folder (`git worktree remove`) and keeps the sandbox, its branch and the other worktrees. Other branches and stashes are then not counted as lost.
      - One relay per sandbox, not per worktree. The guest announces its cwd on connect, and the host picks the worktree whose `guestPath` holds it. The claim comes from inside the sandbox, which is one trust domain. A connection whose cwd is in no worktree of a multi-worktree sandbox is refused.
      - The VS Code extension passes the window's folder, so two windows on one sandbox find their own worktree.
-   - *Still open in slice 1:* no `workspace.link` step (only needed for mounted sandboxes, slice 2). A stopped sandbox is skipped when unlinking on delete. A branch removed from a shared sandbox stays there. Sandbox endpoints, the dialog, the sandbox page, setup shell and impact dialog are next.
+   - *Status:* step 1c is built (sandbox endpoints, no UI yet):
+     - Sandboxes have a `state` (`creating`, `ready`, `failed` with `lastError`) and a `customized` flag (migration `0011_sandbox_state`). The sandbox steps (create machine, start, verify, bootstrap) are one function, `runSandboxSteps`, used by worktree provisioning and by *New sandbox*. A sandbox still `creating` after a restart becomes `failed`.
+     - Endpoints: `POST/GET /api/projects/:id/sandboxes`, `GET/DELETE …/:sandboxId`, `POST …/start|stop|verify|setup-shell`, `GET …/impact?action=stop|delete|verify` (the daemon adds each worktree's Claude sessions from the relay). `POST …/worktrees` takes `sandbox: { kind: 'new', keep? } | { kind: 'existing', id }`; joining needs a `ready` sandbox.
+     - *Stop*, *Verify* and a failed probe act on the whole sandbox: commands of every worktree in it end, and a failed probe takes every worktree in it out of service.
+     - *Delete* removes a sandbox only when it has no worktrees; each worktree is deleted on its own, with its own check for unpushed work. The impact lists them and says so (`blockedBy`).
+     - *Setup shell* returns the root shell command and sets `customized`. HostBridge cannot see when the user's terminal closes, so isolation is proven again on the next *Start* or *Verify* (not on close).
+     - An empty sandbox is `keep` by default (it exists to be used); a sandbox made with its first worktree is not, unless *Keep sandbox* is ticked.
+   - *Still open in slice 1:*
+     - Left out of the API for now: `duplicate` (the provider cannot clone yet), and `name`, `cpu`, `memory` (the provider port has no such settings).
+     - The new-worktree dialog, the Sandboxes tab and the sandbox page, the impact dialog, the worktree list grouping, ⌘K.
 2. **Mounted sandboxes shared:** parent-folder mounts, after the Mac checks.
 
 **API**

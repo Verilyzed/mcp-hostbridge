@@ -27,6 +27,7 @@ export * from './ports/system';
 export * from './sandbox/isolation-probe';
 export * from './sandbox/guest-git';
 export * from './sandbox/workspace';
+export type { CreateSandboxInput, ImpactWorktree, SandboxAction, SandboxImpact, SandboxView, SandboxWorktree } from './usecases/sandboxes';
 export type { AgentTarget } from './usecases/agent-channel';
 export type { AgentContext, CommandInfo, RunResult } from './usecases/commands';
 export { type BackgroundStarted, MAX_BACKGROUND_PER_WORKTREE, type RunningCommand } from './usecases/background-runs';

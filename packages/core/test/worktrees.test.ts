@@ -325,7 +325,8 @@ describe('editor support', () => {
     const r = await uc.stopSandbox(worktreeId);
     expect(r.ok).toBe(true);
     expect(machine?.running).toBe(false);
-    expect(events.at(-1)).toMatchObject({ type: 'SandboxStopped', worktreeId });
+    expect(events.find((e) => e.type === 'SandboxStopped')).toMatchObject({ worktreeId });
+    expect(events.at(-1)).toMatchObject({ type: 'SandboxStateChanged', change: 'stopped' });
   });
 
   it('reconcile reports orphans without changing anything', async () => {

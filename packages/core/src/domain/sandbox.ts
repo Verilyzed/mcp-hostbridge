@@ -79,6 +79,10 @@ export type IsolationReport = z.infer<typeof IsolationReport>;
 
 export { GitState } from './git-state';
 
+/** A sandbox is `creating` until its machine is up, verified and bootstrapped; `failed` keeps the reason. */
+export const SandboxState = z.enum(['creating', 'ready', 'failed']);
+export type SandboxState = z.infer<typeof SandboxState>;
+
 /**
  * A machine an agent works in. It belongs to a project; worktrees live in it
  * (`Worktree.sandboxId`), one per sandbox by default.
@@ -94,6 +98,11 @@ export const Sandbox = z.object({
   /** The sandbox's default (non-root) user; Claude runs as this user. */
   guestUser: z.string().nullable(),
   isolation: IsolationReport.nullable(),
+  state: SandboxState,
+  /** Why it is `failed`. */
+  lastError: z.string().nullable(),
+  /** Someone opened a setup shell as root: it may differ from what HostBridge built. */
+  customized: z.boolean(),
   createdAt: z.string(),
 });
 export type Sandbox = z.infer<typeof Sandbox>;

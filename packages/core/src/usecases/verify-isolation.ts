@@ -23,7 +23,10 @@ export function verifyIsolation(deps: CoreDeps) {
     const report = await runIsolationCheck(deps, worktree, sandbox);
     if (!report.ok) {
       await deps.provider.stop(sandbox.ref).catch(() => {});
-      await transition(deps, worktree, 'failed', errors.isolationViolated(report).message);
+      // Every worktree in the sandbox is out of service with it.
+      for (const other of await deps.worktrees.listBySandbox(sandbox.id)) {
+        if (other.state === 'ready') await transition(deps, other, 'failed', errors.isolationViolated(report).message);
+      }
     }
     return ok(report);
   };

@@ -31,6 +31,7 @@ export type WorktreeUpdate = Partial<Pick<Worktree, 'git'>>;
 export interface SandboxRepository {
   get(id: string): Promise<Sandbox | null>;
   listByProject(projectId: string): Promise<Sandbox[]>;
+  listByState(states: readonly Sandbox['state'][]): Promise<Sandbox[]>;
   save(sandbox: Sandbox): Promise<void>;
   /**
    * Changes only the given fields, so writers of different fields (isolation
@@ -40,7 +41,7 @@ export interface SandboxRepository {
   delete(id: string): Promise<void>;
 }
 
-export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'guestUser'>>;
+export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'guestUser' | 'state' | 'lastError' | 'customized' | 'keep' | 'ref'>>;
 
 /**
  * Content of installed palettes, by the SHA-256 of their canonical JSON. Not a

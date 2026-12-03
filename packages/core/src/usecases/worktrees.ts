@@ -12,8 +12,9 @@ import type { CoreDeps } from './deps';
 import { runIsolationCheck } from './isolation';
 import { hostbridgeRefPrefix } from '../features/git/isolated-git';
 import { workspaceGit } from '../features/git/workspace-git';
+import { publishSandboxChange } from './provision-sandbox';
 import { provisionWorktree } from './provision-worktree';
-import { releaseSandbox, sandboxOf, toDomainError, transition } from './shared';
+import { releaseSandbox, sandboxName, sandboxOf, toDomainError, transition } from './shared';
 
 export interface DeletePreview {
   worktreeId: string;
@@ -178,6 +179,8 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       rawMode?: unknown,
       /** Join this sandbox instead of making a new one (isolated worktrees only, for now). */
       rawSandboxId?: unknown,
+      /** A new sandbox: keep it when its last worktree is deleted. */
+      rawKeep?: unknown,
     ): Promise<Result<Worktree, DomainError>> {
       const branch = typeof rawBranch === 'string' ? rawBranch.trim() : '';
       const problem = branchNameProblem(branch);
@@ -189,10 +192,19 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       const parsedMode = rawMode === undefined || rawMode === null ? null : WorkspaceMode.safeParse(rawMode);
       if (parsedMode && !parsedMode.success) return err(errors.invalidArguments([{ path: 'mode', message: 'must be mounted or isolated' }]));
       let sandbox: Sandbox | null = null;
+      if (rawKeep !== undefined && rawKeep !== null && typeof rawKeep !== 'boolean') {
+        return err(errors.invalidArguments([{ path: 'keep', message: 'must be true or false' }]));
+      }
+      if (rawKeep === true && rawSandboxId !== undefined && rawSandboxId !== null) {
+        return err(errors.invalidArguments([{ path: 'keep', message: 'applies to a new sandbox; change it on the sandbox' }]));
+      }
       if (rawSandboxId !== undefined && rawSandboxId !== null) {
         sandbox = typeof rawSandboxId === 'string' ? await deps.sandboxes.get(rawSandboxId) : null;
         if (!sandbox || sandbox.projectId !== projectId) {
           return err(errors.invalidArguments([{ path: 'sandboxId', message: 'no such sandbox in this project' }]));
+        }
+        if (sandbox.state !== 'ready') {
+          return err(errors.sandboxBusy(sandbox.id, `The sandbox is ${sandbox.state === 'creating' ? 'still being made' : 'failed'}; wait for it or choose another`));
         }
         if (parsedMode?.data && parsedMode.data !== sandbox.mode) {
           return err(errors.invalidArguments([{ path: 'mode', message: `the sandbox is ${sandbox.mode}; a worktree takes its sandbox's mode` }]));
@@ -254,6 +266,24 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         lastError: null,
         updatedAt: now(),
       };
+      if (rawKeep === true) {
+        // The sandbox is made now (empty, its machine comes with provisioning) so that it can be marked to stay.
+        const keepId = deps.ids.next('sbx');
+        await deps.sandboxes.save({
+          id: keepId,
+          projectId,
+          mode,
+          keep: true,
+          ref: { providerId: deps.provider.id, id: '', name: sandboxName(project, worktree) },
+          guestUser: null,
+          isolation: null,
+          state: 'creating',
+          lastError: null,
+          customized: false,
+          createdAt: worktree.updatedAt,
+        });
+        worktree.sandboxId = keepId;
+      }
       await deps.worktrees.save(worktree);
       deps.events.publish({
         type: 'WorktreeStateChanged',
@@ -417,7 +447,10 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         const report = await runIsolationCheck(deps, wt, sandbox);
         if (!report.ok) {
           await deps.provider.stop(sandbox.ref).catch(() => {});
-          await transition(deps, wt, 'failed', errors.isolationViolated(report).message);
+          // Every worktree in the sandbox is out of service with it.
+          for (const other of await deps.worktrees.listBySandbox(sandbox.id)) {
+            if (other.state === 'ready') await transition(deps, other, 'failed', errors.isolationViolated(report).message);
+          }
           return err(errors.isolationViolated(report));
         }
       } catch (e) {
@@ -451,13 +484,15 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
       const sandbox = await sandboxOf(deps, wt);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
-      await background.stopWorktreeCommands(worktreeId, 'stopped: the sandbox was stopped');
+      // Stop means the sandbox: what runs for any worktree in it ends.
+      for (const other of await deps.worktrees.listBySandbox(sandbox.id)) await background.stopWorktreeCommands(other.id, 'stopped: the sandbox was stopped');
       try {
         if ((await deps.provider.status(sandbox.ref)) === 'running') await deps.provider.stop(sandbox.ref);
       } catch (e) {
         return err(toDomainError('sandbox.stop', e));
       }
       deps.events.publish({ type: 'SandboxStopped', at: now(), projectId: wt.projectId, worktreeId, sandboxId: sandbox.id });
+      publishSandboxChange(deps, wt.projectId, sandbox.id, 'stopped');
       return ok({ worktreeId });
     },
 

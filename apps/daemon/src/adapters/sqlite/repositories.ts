@@ -116,6 +116,9 @@ const toSandbox = (row: SandboxRow): Sandbox => ({
   ref: { providerId: row.providerId, id: row.providerRef, name: row.name },
   guestUser: row.guestUser,
   isolation: row.isolation == null ? null : IsolationReport.nullable().catch(null).parse(row.isolation),
+  state: row.state,
+  lastError: row.lastError,
+  customized: row.customized,
   createdAt: row.createdAt,
 });
 
@@ -128,6 +131,9 @@ export class SqliteSandboxes implements SandboxRepository {
   async listByProject(projectId: string) {
     return (await this.db.select().from(sandboxes).where(eq(sandboxes.projectId, projectId))).map(toSandbox);
   }
+  async listByState(states: readonly Sandbox['state'][]) {
+    return (await this.db.select().from(sandboxes).where(inArray(sandboxes.state, [...states]))).map(toSandbox);
+  }
   async save(sandbox: Sandbox) {
     const row: SandboxRow = {
       id: sandbox.id,
@@ -139,6 +145,9 @@ export class SqliteSandboxes implements SandboxRepository {
       name: sandbox.ref.name,
       guestUser: sandbox.guestUser,
       isolation: sandbox.isolation,
+      state: sandbox.state,
+      lastError: sandbox.lastError,
+      customized: sandbox.customized,
       createdAt: sandbox.createdAt,
     };
     await this.db.insert(sandboxes).values(row).onConflictDoUpdate({ target: sandboxes.id, set: row });
@@ -147,6 +156,11 @@ export class SqliteSandboxes implements SandboxRepository {
     const set: Partial<SandboxRow> = {};
     if (fields.isolation !== undefined) set.isolation = fields.isolation;
     if (fields.guestUser !== undefined) set.guestUser = fields.guestUser;
+    if (fields.state !== undefined) set.state = fields.state;
+    if (fields.lastError !== undefined) set.lastError = fields.lastError;
+    if (fields.customized !== undefined) set.customized = fields.customized;
+    if (fields.keep !== undefined) set.keep = fields.keep;
+    if (fields.ref !== undefined) Object.assign(set, { providerId: fields.ref.providerId, providerRef: fields.ref.id, name: fields.ref.name });
     if (Object.keys(set).length) await this.db.update(sandboxes).set(set).where(eq(sandboxes.id, id));
   }
   async delete(id: string) {

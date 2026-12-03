@@ -73,6 +73,11 @@ export function sandboxName(project: Project, worktree: Worktree): string {
   return `hb-${project.slug}-${branch}`.slice(0, 57).replace(/-+$/, '') + `-${suffix}`;
 }
 
+/** `hb-<project>-sbx-<id suffix>` for a sandbox made without a worktree. */
+export function standaloneSandboxName(project: Project, sandboxId: string): string {
+  return `hb-${project.slug}`.slice(0, 50).replace(/-+$/, '') + `-sbx-${sandboxId.slice(-4).toLowerCase()}`;
+}
+
 export function toDomainError(step: string, error: unknown): DomainError {
   if (error instanceof SandboxProviderError) return errors.sandboxStepFailed(step, error.message);
   if (error instanceof Error) return errors.sandboxStepFailed(step, error.message);

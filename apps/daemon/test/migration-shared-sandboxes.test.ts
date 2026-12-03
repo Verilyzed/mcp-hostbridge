@@ -66,3 +66,22 @@ describe('0010_shared_sandboxes', () => {
     expect(db.prepare('SELECT count(*) AS n FROM sandboxes').get()).toEqual({ n: 0 });
   });
 });
+
+/** 0011 gives sandboxes a state; every sandbox that exists already is a working one. */
+describe('0011_sandbox_state', () => {
+  const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
+  const upTo = (n: string) => files.filter((f) => f < n);
+  const migrate = files.find((f) => f.startsWith('0011_sandbox_state')) as string;
+
+  it('marks existing sandboxes ready, not customized, without an error', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA foreign_keys = ON');
+    for (const f of upTo('0011')) for (const s of statements(f)) db.exec(s);
+    db.exec(`
+      INSERT INTO projects (id, name, slug, host_path, mode, created_at) VALUES ('prj_1','shop','shop','/Users/dev/shop','mounted','2026-01-01');
+      INSERT INTO sandboxes (id, project_id, mode, provider_id, provider_ref, name, created_at) VALUES ('sbx_1','prj_1','isolated','orbstack','m1','hb-shop','2026-01-01');
+    `);
+    for (const s of statements(migrate)) db.exec(s);
+    expect(db.prepare('SELECT state, last_error, customized FROM sandboxes').all()).toEqual([{ state: 'ready', last_error: null, customized: 0 }]);
+  });
+});

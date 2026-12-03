@@ -197,9 +197,64 @@ export async function buildApp(opts: AppOptions) {
   // --- Worktrees -------------------------------------------------------------
   type W = { Params: { id: string } };
   app.post<W>('/api/projects/:id/worktrees', async (req, reply) => {
-    const body = req.body as { branch?: unknown; base?: unknown; mode?: unknown } | undefined;
-    const r = await uc.createWorktree(req.params.id, body?.branch, body?.base, body?.mode);
+    const body = req.body as { branch?: unknown; base?: unknown; mode?: unknown; sandbox?: unknown } | undefined;
+    // `sandbox`: { kind: 'new', keep? } (the default) or { kind: 'existing', id }.
+    const choice = body?.sandbox;
+    let joinId: unknown;
+    let keep: unknown;
+    if (choice !== undefined && choice !== null) {
+      const c = choice as { kind?: unknown; id?: unknown; keep?: unknown };
+      if (typeof choice !== 'object' || (c.kind !== 'new' && c.kind !== 'existing')) {
+        return sendProblem(reply, 400, 'InvalidArguments', '"sandbox" must be { kind: "new", keep? } or { kind: "existing", id }');
+      }
+      if (c.kind === 'existing') joinId = c.id ?? '';
+      else keep = c.keep;
+    }
+    const r = await uc.createWorktree(req.params.id, body?.branch, body?.base, body?.mode, joinId, keep);
     return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
+  });
+
+  // --- Sandboxes ---------------------------------------------------------------
+  type SB = { Params: { id: string; sandboxId: string } };
+  app.get<W>('/api/projects/:id/sandboxes', async (req, reply) => {
+    const r = await uc.listSandboxes(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<W>('/api/projects/:id/sandboxes', async (req, reply) => {
+    const r = await uc.createSandbox(req.params.id, (req.body ?? {}) as { mode?: unknown; keep?: unknown });
+    return r.ok ? reply.code(202).send(r.value) : sendDomainError(reply, r.error);
+  });
+  app.get<SB>('/api/projects/:id/sandboxes/:sandboxId', async (req, reply) => {
+    const r = await uc.getSandbox(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.delete<SB>('/api/projects/:id/sandboxes/:sandboxId', async (req, reply) => {
+    const r = await uc.deleteSandbox(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<SB>('/api/projects/:id/sandboxes/:sandboxId/start', async (req, reply) => {
+    const r = await uc.startSandboxById(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<SB>('/api/projects/:id/sandboxes/:sandboxId/stop', async (req, reply) => {
+    const r = await uc.stopSandboxById(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<SB>('/api/projects/:id/sandboxes/:sandboxId/verify', async (req, reply) => {
+    const r = await uc.verifySandbox(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<SB>('/api/projects/:id/sandboxes/:sandboxId/setup-shell', async (req, reply) => {
+    const r = await uc.setupShell(req.params.id, req.params.sandboxId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  // What an action would reach, read when the confirmation opens (and again when it is pressed).
+  // Claude sessions are the daemon's to say: the core knows only commands and approvals.
+  app.get<SB & { Querystring: { action?: string } }>('/api/projects/:id/sandboxes/:sandboxId/impact', async (req, reply) => {
+    const r = await uc.sandboxImpact(req.params.id, req.params.sandboxId, req.query.action);
+    if (!r.ok) return sendDomainError(reply, r.error);
+    const sessions = new Map((opts.channels?.() ?? []).map((c) => [c.worktreeId, c.sessions]));
+    return { ...r.value, worktrees: r.value.worktrees.map((w) => ({ ...w, claudeSessions: sessions.get(w.worktreeId) ?? 0 })) };
   });
   app.put<W>('/api/projects/:id/default-mode', async (req, reply) => {
     const r = await uc.setDefaultMode(req.params.id, (req.body as { mode?: unknown } | undefined)?.mode);

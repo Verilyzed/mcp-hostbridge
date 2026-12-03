@@ -63,6 +63,9 @@ export const sandboxes = sqliteTable('sandboxes', {
   name: text('name').notNull(),
   guestUser: text('guest_user'),
   isolation: text('isolation', { mode: 'json' }),
+  state: text('state', { enum: ['creating', 'ready', 'failed'] }).notNull().default('ready'),
+  lastError: text('last_error'),
+  customized: integer('customized', { mode: 'boolean' }).notNull().default(false),
   createdAt: text('created_at').notNull(),
 });
 

@@ -25,7 +25,9 @@ describe('addProject', () => {
       'ProjectAdded',
       'WorktreeStateChanged',
       'SandboxCreated',
+      'SandboxStateChanged',
       'SandboxIsolationChecked',
+      'SandboxStateChanged',
       'WorktreeStateChanged',
     ]);
   });

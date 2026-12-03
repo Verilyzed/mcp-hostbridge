@@ -16,12 +16,20 @@ export type DomainEvent =
       error: string | null;
     }
   | { type: 'SandboxCreated'; at: string; projectId: string; worktreeId: string; sandboxName: string }
+  | {
+      type: 'SandboxStateChanged';
+      at: string;
+      projectId: string;
+      sandboxId: string;
+      change: 'creating' | 'ready' | 'failed' | 'started' | 'stopped' | 'removed' | 'updated';
+    }
   | { type: 'SandboxStopped'; at: string; projectId: string; worktreeId: string; sandboxId: string }
   | { type: 'SandboxGitChanged'; at: string; projectId: string; worktreeId: string }
   | {
       type: 'SandboxIsolationChecked';
       at: string;
       projectId: string;
+      /** '' when the check was of a sandbox that has no worktree. */
       worktreeId: string;
       sandboxName: string;
       report: IsolationReport;

@@ -12,6 +12,9 @@ export type DomainError =
   | { code: 'ProjectAlreadyExists'; message: string; path: string; projectId: string }
   | { code: 'ProjectNotFound'; message: string; projectId: string }
   | { code: 'WorktreeNotFound'; message: string; worktreeId: string }
+  | { code: 'SandboxNotFound'; message: string; sandboxId: string }
+  | { code: 'SandboxBusy'; message: string; sandboxId: string }
+  | { code: 'SandboxInUse'; message: string; sandboxId: string }
   | { code: 'WorktreeBusy'; message: string; worktreeId: string; state: WorktreeState }
   | { code: 'ProviderUnavailable'; message: string; providerId: string }
   | { code: 'ProviderNotIsolating'; message: string; providerId: string }
@@ -73,6 +76,10 @@ export const errors = {
     message: `Worktree not found: ${worktreeId}`,
     worktreeId,
   }),
+  sandboxNotFound: (sandboxId: string): DomainError => ({ code: 'SandboxNotFound', message: `Sandbox not found: ${sandboxId}`, sandboxId }),
+  /** Not `ready`: still being made, or failed. */
+  sandboxBusy: (sandboxId: string, why: string): DomainError => ({ code: 'SandboxBusy', message: why, sandboxId }),
+  sandboxInUse: (sandboxId: string, why: string): DomainError => ({ code: 'SandboxInUse', message: why, sandboxId }),
   worktreeBusy: (worktreeId: string, state: WorktreeState): DomainError => ({
     code: 'WorktreeBusy',
     message: `Worktree is ${state}; wait until it finishes`,

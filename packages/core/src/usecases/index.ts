@@ -7,6 +7,7 @@ import { commandUseCases } from './commands';
 import { gitAuthUseCases } from './git-auth';
 import { hostFeatureUseCases } from './host-features';
 import { remoteEditorUseCases } from './remote-editor';
+import { sandboxUseCases } from './sandboxes';
 import { DecisionGate } from './run-engine';
 import { marketplaceUseCases } from './marketplace';
 import { worktreeUseCases } from './worktrees';
@@ -40,6 +41,7 @@ export function createUseCases(deps: CoreDeps) {
     ...background,
     ...hostFeatureUseCases(deps, approvals),
     ...remoteEditorUseCases(deps),
+    ...sandboxUseCases(deps, { isRunning: (id) => registry.entries.has(id), stopWorktreeCommands: background.stopWorktreeCommands }),
     ...agentChannelUseCases(deps),
     ...paletteUseCases(deps),
     ...projectConfigUseCases(deps),

@@ -15,6 +15,9 @@ const sandbox = (over: Partial<Sandbox> = {}): Sandbox => ({
   ref: { providerId: 'fake', id: 'm1', name: 'hb-shop' },
   guestUser: 'dev',
   isolation: null,
+  state: 'ready',
+  lastError: null,
+  customized: false,
   createdAt: '2026-01-01T00:00:00.000Z',
   ...over,
 });

@@ -1,5 +1,8 @@
 import type { IsolationReport, Sandbox } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
+
+/** What a probe is held against: a worktree, or (empty sandbox) just a mode. */
+export type ProbeSubject = Pick<Worktree, 'projectId' | 'id' | 'mode' | 'hostPath' | 'gitCommonDir' | 'guestPath'>;
 import { isolationProbeArgv, parseIsolationProbe } from '../sandbox/isolation-probe';
 import { probeExpectation } from '../sandbox/workspace';
 import type { CoreDeps } from './deps';
@@ -7,7 +10,7 @@ import type { CoreDeps } from './deps';
 /** Runs the isolation probe in a running sandbox, stores and publishes the report. */
 export async function runIsolationCheck(
   deps: CoreDeps,
-  worktree: Worktree,
+  worktree: ProbeSubject,
   sandbox: Sandbox,
 ): Promise<IsolationReport> {
   const projectId = worktree.projectId;

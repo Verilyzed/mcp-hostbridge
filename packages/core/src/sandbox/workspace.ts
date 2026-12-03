@@ -24,7 +24,7 @@ export const hasOwnClone = (worktree: Pick<Worktree, 'mode' | 'guestPath'>) =>
   worktree.mode === 'isolated' && worktree.guestPath === WORKSPACE_GUEST_PATH;
 
 /** The host folders a worktree's sandbox may see: none in isolated mode. */
-export function sandboxMounts(worktree: Worktree): SandboxMount[] {
+export function sandboxMounts(worktree: Pick<Worktree, 'mode' | 'hostPath' | 'gitCommonDir'>): SandboxMount[] {
   if (worktree.mode === 'isolated' || !worktree.hostPath) return [];
   return [
     { hostPath: worktree.hostPath, guestPath: WORKSPACE_GUEST_PATH },
@@ -34,7 +34,7 @@ export function sandboxMounts(worktree: Worktree): SandboxMount[] {
 }
 
 /** What the isolation probe must find: exactly the mounts above, nothing else. */
-export function probeExpectation(worktree: Worktree): ProbeExpectation {
+export function probeExpectation(worktree: Pick<Worktree, 'mode' | 'hostPath' | 'gitCommonDir'>): ProbeExpectation {
   return { workspace: WORKSPACE_GUEST_PATH, hostMounts: sandboxMounts(worktree).map((m) => m.guestPath) };
 }
 
