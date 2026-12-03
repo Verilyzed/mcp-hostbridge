@@ -26,6 +26,7 @@ A short list of what HostBridge can do. Details are in [design.md](design.md).
 - Pull requests on GitHub: open, view, check CI, comment (uses your `gh` login).
 - Git panel on each worktree: what is to push, what is new on origin, what is uncommitted.
 - Per project: turn features on or off, and choose whether the agent's calls ask first.
+- Per project *Git login*: use the Mac's defaults, one specific SSH key, or one `gh` account (for https remotes and pull requests). *Test connection* runs `git ls-remote origin` with it.
 
 ## Claude in the sandbox
 

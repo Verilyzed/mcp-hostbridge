@@ -1,5 +1,6 @@
-import type { CommandRun, ProjectView } from '@hostbridge/core';
+import type { CommandRun, GitAuth, GitAuthCheck, ProjectView } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { api } from './api';
 import { CommandsSection } from './Commands';
 import { useStored } from './storage';
@@ -56,6 +57,7 @@ export function ProjectPage({ id, focusWorktree = null }: { id: string; focusWor
       <WorktreesSection project={p} focusId={focusWorktree} />
       <HostFeaturesPanel project={p} />
       <CommandsSection project={p} />
+      <GitAuthPanel project={p} />
       <ClaudeLoginPanel project={p} />
       <AuditLog project={p} />
     </div>
@@ -189,6 +191,72 @@ const decisionTone: Record<CommandRun['decision'], string> = {
   pending: 'warn',
   user: 'ok',
 };
+
+const gitAuthLabel = (a: GitAuth) => (a.kind === 'ssh' ? `ssh key ${a.keyPath}` : a.kind === 'gh' ? `gh account ${a.account}` : 'default');
+
+/** Which login the host uses for this project's git remote and pull requests. */
+function GitAuthPanel({ project: p }: { project: ProjectView }) {
+  const qc = useQueryClient();
+  const saved = p.gitAuth;
+  const [kind, setKind] = useState<GitAuth['kind']>(saved.kind);
+  const [keyPath, setKeyPath] = useState(saved.kind === 'ssh' ? saved.keyPath : '~/.ssh/');
+  const [account, setAccount] = useState(saved.kind === 'gh' ? saved.account : '');
+  const [check, setCheck] = useState<GitAuthCheck | null>(null);
+  const draft: GitAuth = kind === 'ssh' ? { kind, keyPath } : kind === 'gh' ? { kind, account } : { kind: 'default' };
+  const save = useMutation({
+    mutationFn: () => api.setGitAuth(p.id, draft),
+    onSuccess: () => setCheck(null),
+    onSettled: () => qc.invalidateQueries(),
+  });
+  const test = useMutation({ mutationFn: () => api.testGitAuth(p.id), onSuccess: setCheck });
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  return (
+    <FoldSection id="git-auth" title="Git login" meta={gitAuthLabel(saved)}>
+      <p className="muted small">
+        What this Mac uses to fetch, push and open pull requests for this project. The sandbox never sees it, and a repository cannot set it for itself.
+      </p>
+      <div className="row">
+        <label>
+          <input type="radio" name={`git-auth-${p.id}`} checked={kind === 'default'} onChange={() => setKind('default')} /> Default (your git, ssh and gh setup)
+        </label>
+        <label>
+          <input type="radio" name={`git-auth-${p.id}`} checked={kind === 'ssh'} onChange={() => setKind('ssh')} /> SSH key
+        </label>
+        <label>
+          <input type="radio" name={`git-auth-${p.id}`} checked={kind === 'gh'} onChange={() => setKind('gh')} /> GitHub CLI account
+        </label>
+      </div>
+      {kind === 'ssh' && (
+        <p>
+          <input
+            aria-label="SSH private key path"
+            value={keyPath}
+            onChange={(e) => setKeyPath(e.target.value)}
+            placeholder="~/.ssh/id_ed25519_work"
+            size={44}
+          />
+          <span className="muted small"> Only this key is offered for ssh remotes. A key loaded in ssh-agent works; there is no passphrase prompt.</span>
+        </p>
+      )}
+      {kind === 'gh' && (
+        <p>
+          <input aria-label="GitHub account" value={account} onChange={(e) => setAccount(e.target.value)} placeholder="github user name" size={24} />
+          <span className="muted small"> Used for https remotes and pull requests; log in first with gh auth login. ssh remotes keep using ssh.</span>
+        </p>
+      )}
+      <p>
+        <button disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+          Save
+        </button>{' '}
+        <button disabled={dirty || test.isPending} onClick={() => test.mutate()}>
+          Test connection
+        </button>
+        {check && <span className={check.ok ? 'ok' : 'bad'}> {check.detail}</span>}
+      </p>
+      <ErrorText error={save.error ?? test.error} />
+    </FoldSection>
+  );
+}
 
 function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
   const qc = useQueryClient();

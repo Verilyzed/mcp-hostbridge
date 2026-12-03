@@ -16,6 +16,8 @@ export const projects = sqliteTable('projects', {
   configHash: text('config_hash'),
   /** Sandboxes get the host's Claude login (phase 3); false = log in per VM. */
   sharedClaudeLogin: integer('shared_claude_login', { mode: 'boolean' }).notNull().default(true),
+  /** How the host authenticates git and GitHub for this project (GitAuth JSON). */
+  gitAuth: text('git_auth', { mode: 'json' }).notNull().default(sql`'{"kind":"default"}'`),
   /** Host features on/off and tool approvals (phase 7). */
   features: text('features', { mode: 'json' }).notNull().default(sql`'{}'`),
   createdAt: text('created_at').notNull(),

@@ -5,6 +5,8 @@ export interface GitHubRepo {
   host: string;
   owner: string;
   name: string;
+  /** The `gh auth` account to use (project setting); absent = gh's active account. */
+  account?: string;
 }
 
 export interface PullRequest {
@@ -42,7 +44,7 @@ export interface NewPullRequest {
  * pass the repository and branch; the agent never chooses them.
  */
 export interface PullRequestPort {
-  health(host: string): Promise<FeatureHealth>;
+  health(host: string, account?: string): Promise<FeatureHealth>;
   /** The newest pull request whose head is `branch`, or null. */
   findForBranch(repo: GitHubRepo, branch: string): Promise<PullRequest | null>;
   create(repo: GitHubRepo, pr: NewPullRequest): Promise<PullRequest>;

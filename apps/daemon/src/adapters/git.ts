@@ -31,6 +31,17 @@ const REF_PREFIX = /^refs\/[A-Za-z0-9._/-]+\/$/;
 /** Refs HostBridge bundles for a sandbox: branches, remote-tracking branches and tags. */
 const SAFE_REF = /^refs\/(heads|remotes|tags)\/[A-Za-z0-9._][A-Za-z0-9._/-]*$/;
 
+/** What a remote call adds for one project's git login (see ProjectRemoteAuth). */
+export interface RemoteAuthPlan {
+  env: Record<string, string>;
+  /** `-c` overrides. */
+  args: string[];
+}
+export interface RemoteAuth {
+  /** `remoteUrl` is the remote's already-checked URL. May throw with a message for the user (missing key, no gh login). */
+  planFor(repo: string, remoteUrl: string): Promise<RemoteAuthPlan>;
+}
+
 export class HostGit implements GitPort {
   constructor(
     private readonly runner: ProcessRunner,
@@ -38,15 +49,17 @@ export class HostGit implements GitPort {
     private readonly git = 'git',
     /** Tests only: allow a local bare repository as the remote (production accepts https and ssh only). */
     private readonly testing: { fileRemotes?: boolean } = {},
+    /** The project's own git login for remote calls; absent = the host's defaults. */
+    private readonly auth?: RemoteAuth,
   ) {}
 
   get #remoteExtra(): string[] {
     return this.testing.fileRemotes ? ['-c', 'protocol.file.allow=always'] : [];
   }
 
-  async #raw(cwd: string, args: string[], extra: string[] = [], io: { stdin?: string; timeoutMs?: number } = {}) {
+  async #raw(cwd: string, args: string[], extra: string[] = [], io: { stdin?: string; timeoutMs?: number; env?: Record<string, string> } = {}) {
     return this.runner.run([this.git, ...BASE, ...extra, '-C', cwd, ...args], {
-      env: { ...this.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
+      env: { ...this.env, ...io.env, GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', GIT_OPTIONAL_LOCKS: '0', LC_ALL: 'C' },
       timeoutMs: io.timeoutMs ?? 120_000,
       maxOutputBytes: 8 * 1024 * 1024,
       ...(io.stdin !== undefined ? { stdin: io.stdin } : {}),
@@ -69,7 +82,7 @@ export class HostGit implements GitPort {
     ]);
   }
 
-  async #git(cwd: string, args: string[], io: { stdin?: string; timeoutMs?: number; extra?: string[] } = {}): Promise<string> {
+  async #git(cwd: string, args: string[], io: { stdin?: string; timeoutMs?: number; extra?: string[]; env?: Record<string, string> } = {}): Promise<string> {
     const r = await this.#raw(cwd, args, [...(await this.#filterOverrides(cwd)), ...(io.extra ?? [])], io);
     if (r.exitCode !== 0 || r.timedOut) {
       throw new Error(`git ${args[0]} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`);
@@ -208,8 +221,8 @@ export class HostGit implements GitPort {
   }
 
   async deleteRemoteBranch(repo: string, remote: string, branch: string) {
-    await this.#safeRemote(repo, remote, 'delete the remote branch');
-    await this.#git(repo, ['push', remote, '--delete', branch], { extra: PUSH_SAFE });
+    const auth = await this.#authFor(repo, await this.#safeRemote(repo, remote, 'delete the remote branch'));
+    await this.#git(repo, ['push', remote, '--delete', branch], { extra: [...PUSH_SAFE, ...auth.args], env: auth.env });
   }
 
   /**
@@ -238,7 +251,16 @@ export class HostGit implements GitPort {
     return url;
   }
 
+  async #authFor(repo: string, url: string): Promise<RemoteAuthPlan> {
+    return this.auth ? this.auth.planFor(repo, url) : { env: {}, args: [] };
+  }
+
   // --- the Git and pull requests host features ----------------------------
+
+  async checkRemote(repo: string, remote: string) {
+    const auth = await this.#authFor(repo, await this.#safeRemote(repo, remote, 'use the remote'));
+    await this.#git(repo, ['ls-remote', '--heads', remote], { timeoutMs: 60_000, extra: [...this.#remoteExtra, ...auth.args], env: auth.env });
+  }
 
   remoteUrl(repo: string, remote: string): Promise<string> {
     return this.#safeRemote(repo, remote, 'use the remote');
@@ -253,8 +275,12 @@ export class HostGit implements GitPort {
   }
 
   async fetchRemote(repo: string, remote: string) {
-    await this.#safeRemote(repo, remote, 'fetch');
-    await this.#git(repo, ['fetch', '--prune', '--no-recurse-submodules', remote], { timeoutMs: 10 * 60_000, extra: this.#remoteExtra });
+    const auth = await this.#authFor(repo, await this.#safeRemote(repo, remote, 'fetch'));
+    await this.#git(repo, ['fetch', '--prune', '--no-recurse-submodules', remote], {
+      timeoutMs: 10 * 60_000,
+      extra: [...this.#remoteExtra, ...auth.args],
+      env: auth.env,
+    });
   }
 
   async listRefs(repo: string, prefix: string) {
@@ -326,13 +352,13 @@ export class HostGit implements GitPort {
     const own = from === `refs/heads/${branch}`;
     if (!SHA.test(from) && !own && !/^refs\/hostbridge\/[A-Za-z0-9_-]+\/[a-z]+$/.test(from)) throw new Error(`cannot push ${from}`);
     if (opts.setUpstream && !own) throw new Error('only a local branch pushed as itself can track its upstream');
-    await this.#safeRemote(repo, remote, 'push');
+    const auth = await this.#authFor(repo, await this.#safeRemote(repo, remote, 'push'));
     const sha = (await this.#git(repo, ['rev-parse', '--verify', `${from}^{commit}`])).trim();
-    const extra = [...(await this.#filterOverrides(repo)), ...PUSH_SAFE, ...this.#remoteExtra];
+    const extra = [...(await this.#filterOverrides(repo)), ...PUSH_SAFE, ...this.#remoteExtra, ...auth.args];
     // A branch pushed as itself goes by name (so it can track); anything else by commit id.
     const refspec = own ? `${from}:refs/heads/${branch}` : `${sha}:refs/heads/${branch}`;
     const args = ['push', '--porcelain', '--no-recurse-submodules', ...(opts.setUpstream ? ['--set-upstream'] : []), remote, refspec];
-    const r = await this.#raw(repo, args, extra, { timeoutMs: 10 * 60_000 });
+    const r = await this.#raw(repo, args, extra, { timeoutMs: 10 * 60_000, env: auth.env });
     if (r.exitCode === 0) return { ok: true, sha };
     const text = `${r.stdout}\n${r.stderr}`;
     const message = text.trim().split('\n').filter(Boolean).slice(-4).join(' ');

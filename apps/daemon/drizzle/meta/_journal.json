@@ -64,6 +64,13 @@
       "when": 1796234591741,
       "tag": "0008_claude_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796290745463,
+      "tag": "0009_git_auth",
+      "breakpoints": true
     }
   ]
 }

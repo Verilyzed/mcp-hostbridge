@@ -18,6 +18,7 @@ import { FakeSandboxProvider } from '@hostbridge/provider-fake';
 import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import pino from 'pino';
 import { HostGit } from './adapters/git';
+import { ProjectRemoteAuth } from './adapters/git-auth';
 import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
 import { loginShellPath, mergePaths } from './adapters/login-path';
 import { FsMarketplaceReader } from './adapters/marketplace';
@@ -99,8 +100,9 @@ async function main() {
   const tasks = new LoggedTasks(logger);
   events.subscribe((event) => logger.info({ event }, event.type));
 
+  const projects = new SqliteProjects(db);
   const deps: CoreDeps = {
-    projects: new SqliteProjects(db),
+    projects,
     worktrees: new SqliteWorktrees(db),
     sandboxes: new SqliteSandboxes(db),
     palettes: new SqlitePaletteStore(db),
@@ -116,7 +118,7 @@ async function main() {
     supervisor: new NodeProcessSupervisor(),
     timers: realTimers,
     // Ref-writing git calls run one at a time per repository (worktrees of a project share it).
-    git: withRepoLocks(new HostGit(runner, hostToolEnv)),
+    git: withRepoLocks(new HostGit(runner, hostToolEnv, 'git', {}, new ProjectRemoteAuth(projects, runner, hostToolEnv, config.gh))),
     sources: new SqliteSources(db),
     marketplace: new FsMarketplaceReader(runner, join(config.home, 'marketplaces'), hostToolEnv),
     secrets:

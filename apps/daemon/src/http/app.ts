@@ -116,6 +116,15 @@ export async function buildApp(opts: AppOptions) {
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
 
+  app.put<P>('/api/projects/:id/git-auth', async (req, reply) => {
+    const r = await uc.setGitAuth(req.params.id, req.body ?? {});
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/git-auth/test', async (req, reply) => {
+    const r = await uc.testGitAuth(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+
   // --- Project configuration (.hostbridge/project.json) ---------------------
   app.get<P>('/api/projects/:id/config', async (req, reply) => {
     const r = await uc.reviewConfig(req.params.id);

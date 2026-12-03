@@ -19,7 +19,9 @@ import {
   ProvisionStep,
   type Sandbox,
   FeatureSettings,
+  GitAuth,
   GitState,
+  NO_GIT_AUTH,
   NO_FEATURE_SETTINGS,
   type SandboxRepository,
   type SandboxUpdate,
@@ -39,6 +41,8 @@ const toProject = (row: ProjectRow): Project => ({
   config: ProjectConfig.catch(ProjectConfig.parse({})).parse(row.config),
   // Unknown or corrupt settings fall back to the features' defaults.
   features: FeatureSettings.catch(NO_FEATURE_SETTINGS).parse(row.features),
+  // Unknown or corrupt: the host's defaults.
+  gitAuth: GitAuth.catch(NO_GIT_AUTH).parse(row.gitAuth),
 });
 
 export class SqliteProjects implements ProjectRepository {

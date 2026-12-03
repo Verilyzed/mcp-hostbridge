@@ -412,6 +412,9 @@ export class FakeGit implements GitPort {
     this.#fail('deleteBranch');
     this.#repo(repo).branches.delete(branch);
   }
+  async checkRemote(_repo: string, remote: string) {
+    this.calls.push(`ls-remote ${remote}`);
+  }
   async deleteRemoteBranch(_repo: string, remote: string, branch: string) {
     this.calls.push(`push ${remote} --delete ${branch}`);
     this.#fail('deleteRemote');

@@ -13,6 +13,8 @@ import type {
   DeletePreview,
   FeatureInfo,
   FeatureSettings,
+  GitAuth,
+  GitAuthCheck,
   PullRequest,
   RemoteEditorTarget,
   FetchResult,
@@ -98,6 +100,8 @@ export const api = {
   cancelSignIn: () => call<SignInState>('DELETE', '/api/settings/claude-login/sign-in'),
   setSharedLogin: (projectId: string, shared: boolean) =>
     call<{ sharedClaudeLogin: boolean }>('PUT', `/api/projects/${projectId}/claude-login`, { shared }),
+  setGitAuth: (projectId: string, gitAuth: GitAuth) => call<{ gitAuth: GitAuth }>('PUT', `/api/projects/${projectId}/git-auth`, gitAuth),
+  testGitAuth: (projectId: string) => call<GitAuthCheck>('POST', `/api/projects/${projectId}/git-auth/test`),
   requests: () => call<CommandRequest[]>('GET', '/api/requests'),
   projectRequests: (projectId: string) => call<CommandRequest[]>('GET', `/api/projects/${projectId}/requests`),
   decideRequest: (

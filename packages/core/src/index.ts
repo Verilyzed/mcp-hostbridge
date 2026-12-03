@@ -4,6 +4,7 @@ export * from './domain/command-request';
 export * from './domain/errors';
 export * from './domain/marketplace';
 export * from './domain/palette';
+export * from './domain/git-auth';
 export * from './domain/project-config';
 export * from './domain/stack';
 export * from './policy/command-policy';

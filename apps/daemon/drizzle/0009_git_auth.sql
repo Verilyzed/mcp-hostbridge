@@ -1,0 +1,1 @@
+ALTER TABLE `projects` ADD `git_auth` text DEFAULT '{"kind":"default"}' NOT NULL;

@@ -51,7 +51,7 @@ export function createPullRequestsFeature(deps: CoreDeps): HostFeature {
       return unavailable(`the project's ${REMOTE} cannot be used: ${e instanceof Error ? e.message : String(e)}`);
     }
     const repo = parseGitHubRemote(url, deps.settings.githubHosts);
-    return repo ? ok(repo) : unavailable(`${REMOTE} (${url}) is not a repository on ${deps.settings.githubHosts.join(' or ')}`);
+    return repo ? ok(withAccount(repo, project)) : unavailable(`${REMOTE} (${url}) is not a repository on ${deps.settings.githubHosts.join(' or ')}`);
   }
 
   /** The port, the repository and the branch, or why pull requests cannot be used here. */
@@ -93,7 +93,7 @@ export function createPullRequestsFeature(deps: CoreDeps): HostFeature {
       if (!deps.pullRequests) return { ok: false, detail: 'Not available in this HostBridge' };
       const repo = await repoOf(project);
       if (!repo.ok) return { ok: false, detail: repo.error.message };
-      return deps.pullRequests.health(repo.value.host);
+      return deps.pullRequests.health(repo.value.host, repo.value.account);
     },
     tools: [
       defineTool<z.infer<typeof CreateInput>, { created: boolean; pullRequest: ReturnType<typeof forAgent> }>({
@@ -183,5 +183,10 @@ export async function pullRequestOf(deps: CoreDeps, scope: FeatureScope): Promis
   if (!port || !scope.worktree.branch) return null;
   const url = await deps.git.remoteUrl(scope.project.hostPath, REMOTE).catch(() => null);
   const repo = url ? parseGitHubRemote(url, deps.settings.githubHosts) : null;
-  return repo ? port.findForBranch(repo, scope.worktree.branch) : null;
+  return repo ? port.findForBranch(withAccount(repo, scope.project), scope.worktree.branch) : null;
+}
+
+/** The project's `gh` account, when it picked one. */
+function withAccount(repo: GitHubRepo, project: Project): GitHubRepo {
+  return project.gitAuth.kind === 'gh' ? { ...repo, account: project.gitAuth.account } : repo;
 }

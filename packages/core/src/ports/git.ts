@@ -71,6 +71,8 @@ export interface GitPort {
   identity(repo: string): Promise<{ name: string; email: string }>;
   /** `git fetch <remote> --prune` with the host's credentials (same safety checks as remote branch delete). */
   fetchRemote(repo: string, remote: string): Promise<void>;
+  /** `git ls-remote --heads <remote>` with the project's git auth, after the same safety checks; throws with git's message when it fails. */
+  checkRemote(repo: string, remote: string): Promise<void>;
   /** Every ref under `prefix` (e.g. `refs/remotes/`) with its commit id; symbolic refs are skipped. */
   listRefs(repo: string, prefix: string): Promise<{ ref: string; sha: string }[]>;
   /** The subset of `shas` that are commits in this repository. */

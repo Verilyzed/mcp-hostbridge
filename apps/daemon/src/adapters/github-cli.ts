@@ -40,23 +40,49 @@ export class GhPullRequests implements PullRequestPort {
     private readonly gh = 'gh',
   ) {}
 
-  async #run(host: string, args: string[], stdin?: string) {
+  /**
+   * The token of one `gh auth` account, passed to a single call as GH_TOKEN
+   * (GH_ENTERPRISE_TOKEN for other hosts) so gh's active account never changes.
+   */
+  async #tokenEnv(host: string, account: string | undefined): Promise<Record<string, string>> {
+    if (!account) return {};
+    const r = await this.runner.run([this.gh, 'auth', 'token', '--hostname', host, '--user', account], {
+      cwd: this.workdir,
+      env: { ...this.env, GH_HOST: host, GH_PROMPT_DISABLED: '1', NO_COLOR: '1' },
+      timeoutMs: 20_000,
+      maxOutputBytes: 64 * 1024,
+    });
+    const token = r.stdout.trim();
+    if (r.exitCode !== 0 || !token) throw new Error(`gh has no login for ${account} on ${host}: run gh auth login --hostname ${host}`);
+    return host === 'github.com' ? { GH_TOKEN: token } : { GH_ENTERPRISE_TOKEN: token };
+  }
+
+  async #run(host: string, args: string[], stdin?: string, account?: string) {
+    const auth = await this.#tokenEnv(host, account);
     return this.runner.run([this.gh, ...args], {
       cwd: this.workdir,
-      env: { ...this.env, GH_HOST: host, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' },
+      env: { ...this.env, ...auth, GH_HOST: host, GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', GH_SPINNER_DISABLED: '1', NO_COLOR: '1' },
       timeoutMs: 120_000,
       maxOutputBytes: 4 * 1024 * 1024,
       ...(stdin !== undefined ? { stdin } : {}),
     });
   }
 
-  async #json<T>(host: string, args: string[], schema: z.ZodType<T>, stdin?: string): Promise<T> {
-    const r = await this.#run(host, args, stdin);
+  async #json<T>(repo: { host: string; account?: string }, args: string[], schema: z.ZodType<T>, stdin?: string): Promise<T> {
+    const r = await this.#run(repo.host, args, stdin, repo.account);
     if (r.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${lastLines(r.stderr || r.stdout)}`);
     return parseJson(r.stdout, schema);
   }
 
-  async health(host: string): Promise<FeatureHealth> {
+  async health(host: string, account?: string): Promise<FeatureHealth> {
+    if (account) {
+      try {
+        await this.#tokenEnv(host, account);
+        return { ok: true, detail: `gh has a login for ${account} on ${host}` };
+      } catch (e) {
+        return { ok: false, detail: e instanceof Error ? e.message : String(e) };
+      }
+    }
     const r = await this.#run(host, ['auth', 'status', '--hostname', host]);
     if (r.exitCode === 127) return { ok: false, detail: 'The GitHub CLI is not installed: brew install gh, then gh auth login' };
     if (r.exitCode !== 0) return { ok: false, detail: `Not logged in to ${host}: run gh auth login --hostname ${host}` };
@@ -69,7 +95,7 @@ export class GhPullRequests implements PullRequestPort {
    */
   async findForBranch(repo: GitHubRepo, branch: string): Promise<PullRequest | null> {
     const list = await this.#json(
-      repo.host,
+      repo,
       ['pr', 'list', '--repo', slug(repo), '--head', branch, '--state', 'all', '--limit', String(LIST_LIMIT), '--json', 'number,isCrossRepository,headRepositoryOwner'],
       PrList,
     );
@@ -78,12 +104,12 @@ export class GhPullRequests implements PullRequestPort {
   }
 
   async #view(repo: GitHubRepo, number: number): Promise<PullRequest> {
-    return toPullRequest(await this.#json(repo.host, ['pr', 'view', String(number), '--repo', slug(repo), '--json', VIEW_FIELDS], Pr));
+    return toPullRequest(await this.#json(repo, ['pr', 'view', String(number), '--repo', slug(repo), '--json', VIEW_FIELDS], Pr));
   }
 
   async create(repo: GitHubRepo, pr: NewPullRequest): Promise<PullRequest> {
     const args = ['pr', 'create', '--repo', slug(repo), '--head', pr.head, '--base', pr.base, '--title', pr.title, '--body-file', '-', ...(pr.draft ? ['--draft'] : [])];
-    const r = await this.#run(repo.host, args, pr.body);
+    const r = await this.#run(repo.host, args, pr.body, repo.account);
     if (r.exitCode !== 0) throw new Error(`gh pr create failed: ${lastLines(r.stderr || r.stdout)}`);
     const number = /\/pull\/(\d+)/.exec(r.stdout)?.[1];
     if (!number) throw new Error(`gh pr create printed no pull request URL: ${lastLines(r.stdout)}`);
@@ -92,14 +118,14 @@ export class GhPullRequests implements PullRequestPort {
 
   async checks(repo: GitHubRepo, number: number): Promise<PullRequestCheck[]> {
     // Exits non-zero while checks fail or are pending, but still prints them.
-    const r = await this.#run(repo.host, ['pr', 'checks', String(number), '--repo', slug(repo), '--json', 'name,state,bucket,link']);
+    const r = await this.#run(repo.host, ['pr', 'checks', String(number), '--repo', slug(repo), '--json', 'name,state,bucket,link'], undefined, repo.account);
     if (/no checks reported/i.test(r.stderr)) return [];
     if (!r.stdout.trim()) throw new Error(`gh pr checks failed: ${lastLines(r.stderr)}`);
     return parseJson(r.stdout, Checks);
   }
 
   async comment(repo: GitHubRepo, number: number, body: string): Promise<void> {
-    const r = await this.#run(repo.host, ['pr', 'comment', String(number), '--repo', slug(repo), '--body-file', '-'], body);
+    const r = await this.#run(repo.host, ['pr', 'comment', String(number), '--repo', slug(repo), '--body-file', '-'], body, repo.account);
     if (r.exitCode !== 0) throw new Error(`gh pr comment failed: ${lastLines(r.stderr || r.stdout)}`);
   }
 }

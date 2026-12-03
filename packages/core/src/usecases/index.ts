@@ -4,6 +4,7 @@ import { claudeLoginUseCases } from './claude-login';
 import { commandRequestUseCases } from './command-requests';
 import { BackgroundRegistry, backgroundRunUseCases } from './background-runs';
 import { commandUseCases } from './commands';
+import { gitAuthUseCases } from './git-auth';
 import { hostFeatureUseCases } from './host-features';
 import { remoteEditorUseCases } from './remote-editor';
 import { DecisionGate } from './run-engine';
@@ -45,6 +46,7 @@ export function createUseCases(deps: CoreDeps) {
     ...worktreeUseCases(deps, { isRunning: (id) => registry.entries.has(id), stopWorktreeCommands: background.stopWorktreeCommands }),
     ...marketplaceUseCases(deps),
     ...claudeLoginUseCases(deps),
+    ...gitAuthUseCases(deps),
     ...commandRequestUseCases(deps),
   };
 }

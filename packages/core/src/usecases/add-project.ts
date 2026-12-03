@@ -54,6 +54,7 @@ export function addProject(deps: CoreDeps) {
       config: emptyProjectConfig(),
       configHash: null,
       sharedClaudeLogin: true,
+      gitAuth: { kind: 'default' },
       features: { enabled: {}, approvals: {} },
       createdAt: now,
     };
