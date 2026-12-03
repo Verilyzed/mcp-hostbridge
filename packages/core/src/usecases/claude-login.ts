@@ -1,6 +1,8 @@
 import {
   type ClaudeCredential,
+  type ClaudeLaunch,
   type ClaudeLoginStatus,
+  ClaudeSettings,
   guessClaudeLoginKind,
   SetClaudeLoginInput,
   StoredClaudeLogin,
@@ -11,6 +13,7 @@ import type { AgentContext } from './commands';
 import type { CoreDeps } from './deps';
 
 export const CLAUDE_LOGIN_SECRET = 'claude-login';
+const CLAUDE_SETTINGS_KEY = 'claude';
 
 /** One Claude login on the host, shared by every sandbox (design: *Claude login*). */
 export function claudeLoginUseCases(deps: CoreDeps) {
@@ -25,7 +28,36 @@ export function claudeLoginUseCases(deps: CoreDeps) {
     }
   };
 
+  const settings = async (): Promise<ClaudeSettings> => ClaudeSettings.catch({ model: null }).parse((await deps.appSettings.get(CLAUDE_SETTINGS_KEY)) ?? {});
+
+  async function credentialFor(ctx: AgentContext): Promise<ClaudeCredential | null> {
+    const project = await deps.projects.get(ctx.projectId);
+    if (!project?.sharedClaudeLogin) return null;
+    const login = await read();
+    if (!login) return null;
+    deps.events.publish({
+      type: 'ClaudeCredentialIssued',
+      at: deps.clock.now().toISOString(),
+      projectId: ctx.projectId,
+      worktreeId: ctx.worktreeId,
+    });
+    return { kind: login.kind, secret: login.secret };
+  }
+
   return {
+    getClaudeSettings: settings,
+
+    /** The default model for `claude` in every sandbox (null: Claude Code's default). Applies to the next start. */
+    async setClaudeSettings(input: unknown): Promise<Result<ClaudeSettings, DomainError>> {
+      const parsed = ClaudeSettings.safeParse(input);
+      if (!parsed.success) {
+        return err(errors.invalidArguments(parsed.error.issues.map((i) => ({ path: i.path.join('.') || 'model', message: i.message }))));
+      }
+      await deps.appSettings.set(CLAUDE_SETTINGS_KEY, parsed.data);
+      deps.events.publish({ type: 'ClaudeSettingsChanged', at: deps.clock.now().toISOString() });
+      return ok(parsed.data);
+    },
+
     async getClaudeLogin(): Promise<ClaudeLoginStatus> {
       const login = await read();
       return login
@@ -63,19 +95,12 @@ export function claudeLoginUseCases(deps: CoreDeps) {
       return ok({ sharedClaudeLogin: enabled });
     },
 
-    /** Called only for a request that arrived on this worktree's relay channel. */
-    async claudeCredentialFor(ctx: AgentContext): Promise<ClaudeCredential | null> {
-      const project = await deps.projects.get(ctx.projectId);
-      if (!project?.sharedClaudeLogin) return null;
-      const login = await read();
-      if (!login) return null;
-      deps.events.publish({
-        type: 'ClaudeCredentialIssued',
-        at: deps.clock.now().toISOString(),
-        projectId: ctx.projectId,
-        worktreeId: ctx.worktreeId,
-      });
-      return { kind: login.kind, secret: login.secret };
+    /**
+     * Called only for a request that arrived on this worktree's relay channel:
+     * how its `claude` starts (the shared login, if the project uses it, and the default model).
+     */
+    async claudeLaunchFor(ctx: AgentContext): Promise<ClaudeLaunch> {
+      return { credential: await credentialFor(ctx), model: (await settings()).model };
     },
   };
 }

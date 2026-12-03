@@ -80,7 +80,7 @@ try {
   if (wt?.state !== 'ready' || !wt.sandbox) throw new Error(`sandbox is ${wt?.state}: ${wt?.lastError ?? 'no details'}`);
   step(true, `sandbox ${wt.sandbox.ref.name} ready, isolation proven, bootstrapped (user ${wt.sandbox.guestUser})`);
 
-  await api('POST', `/api/projects/${projectId}/palettes`, { id: 'diagnostics', version: '1.0.0' });
+  await api('POST', `/api/projects/${projectId}/palettes`, { sourceId: 'hostbridge', id: 'diagnostics', version: '1.0.0' });
   step(true, 'installed palette diagnostics@1.0.0');
 
   for (let i = 0; i < 60; i++) {

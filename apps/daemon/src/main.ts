@@ -14,7 +14,6 @@ import {
   type SandboxProvider,
   withRepoLocks,
 } from '@hostbridge/core';
-import { builtinPalettes } from '@hostbridge/palettes';
 import { FakeSandboxProvider } from '@hostbridge/provider-fake';
 import { OrbStackProvider } from '@hostbridge/provider-orbstack';
 import pino from 'pino';
@@ -22,15 +21,17 @@ import { HostGit } from './adapters/git';
 import { FileProjectConfigStore, MacFolderPicker, NodeFolderInspector } from './adapters/host-folder';
 import { loginShellPath, mergePaths } from './adapters/login-path';
 import { FsMarketplaceReader } from './adapters/marketplace';
+import { FileProjectValues } from './adapters/project-values';
 import { VsCodeUserSettings } from './adapters/vscode-settings';
 import { notifyApprovals } from './adapters/notifier';
-import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from './adapters/process-runner';
+import { baseEnv, NodeProcessRunner, NodeProcessSpawner, NodeProcessSupervisor } from './adapters/process-runner';
 import { FileSecretStore, KeychainSecretStore } from './adapters/secret-store';
 import { ClaudeSignIn, setupTokenArgv } from './adapters/claude-sign-in';
 import { openDatabase } from './adapters/sqlite/db';
 import {
   SqliteApprovals,
-  SqlitePalettes,
+  SqliteAppSettings,
+  SqlitePaletteStore,
   SqliteProjects,
   SqliteRequests,
   SqliteRuns,
@@ -41,7 +42,7 @@ import {
 import { GhPullRequests } from './adapters/github-cli';
 import { localSandboxScripts } from './adapters/local-sandbox-scripts';
 import { OpenSshConfig } from './adapters/ssh-config';
-import { DirTempFiles, LoggedTasks, randomIds, realTimers, systemClock } from './adapters/system';
+import { DirTempFiles, LoggedTasks, randomIds, realTimers, sha256Hasher, systemClock } from './adapters/system';
 import { loadConfig } from './config';
 import { buildApp } from './http/app';
 import { RelaySupervisor } from './mcp/relay-supervisor';
@@ -102,14 +103,17 @@ async function main() {
     projects: new SqliteProjects(db),
     worktrees: new SqliteWorktrees(db),
     sandboxes: new SqliteSandboxes(db),
-    palettes: new SqlitePalettes(db),
+    palettes: new SqlitePaletteStore(db),
+    appSettings: new SqliteAppSettings(db),
     runs: new SqliteRuns(db),
     approvals: new SqliteApprovals(db),
     requests: new SqliteRequests(db),
     provider,
     folders: new NodeFolderInspector(),
+    projectValues: new FileProjectValues(new NodeFolderInspector()),
     configStore: new FileProjectConfigStore(),
     runner,
+    supervisor: new NodeProcessSupervisor(),
     timers: realTimers,
     // Ref-writing git calls run one at a time per repository (worktrees of a project share it).
     git: withRepoLocks(new HostGit(runner, hostToolEnv)),
@@ -125,6 +129,7 @@ async function main() {
     ...(process.platform === 'darwin' ? { folderPicker: new MacFolderPicker(runner) } : {}),
     events,
     clock: systemClock,
+    hash: sha256Hasher,
     ids: randomIds,
     tasks,
     tempFiles: new DirTempFiles(join(config.home, 'tmp')),
@@ -146,7 +151,8 @@ async function main() {
   if (recovered) logger.warn({ recovered }, 'marked interrupted worktrees as failed');
   const expired = (await useCases.expireStale()) + (await useCases.expireStaleRequests());
   if (expired) logger.warn({ expired }, 'expired approvals left from the last run');
-  for (const problem of await useCases.seedBuiltins(builtinPalettes)) logger.error({ problem }, 'invalid built-in palette');
+  const builtinSource = await useCases.ensureBuiltinSource(config.marketplaceDir);
+  if (builtinSource.lastError) logger.error({ problem: builtinSource.lastError }, 'the HostBridge marketplace cannot be read');
   const supervisor = new RelaySupervisor(useCases, events, logger);
 
   const sessionToken = randomBytes(32).toString('hex');
@@ -189,6 +195,9 @@ async function main() {
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'shutting down');
     supervisor.stop();
+    // Background commands (flutter run, watchers) must not outlive HostBridge.
+    const stopped = await useCases.stopAllCommands('stopped: HostBridge shut down');
+    if (stopped) logger.info({ stopped }, 'stopped background commands');
     await app.close();
     await tasks.drain();
     rmSync(discovery, { force: true });

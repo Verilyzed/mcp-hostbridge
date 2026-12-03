@@ -64,6 +64,7 @@ export function ConfirmButton({
   disabled,
   tone = 'danger',
   small = false,
+  onAsking,
 }: {
   label: string;
   confirm: string;
@@ -72,8 +73,14 @@ export function ConfirmButton({
   tone?: 'danger' | 'secondary';
   /** Matches the other `small` buttons in a row. */
   small?: boolean;
+  /** Told when the question shows and goes, so a row can hide its other actions meanwhile. */
+  onAsking?: (asking: boolean) => void;
 }) {
-  const [asking, setAsking] = useState(false);
+  const [asking, setAskingState] = useState(false);
+  const setAsking = (next: boolean) => {
+    setAskingState(next);
+    onAsking?.(next);
+  };
   const size = small ? ' small' : '';
   if (!asking)
     return (

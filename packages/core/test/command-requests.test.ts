@@ -146,12 +146,14 @@ describe('request_command', () => {
 
   it('refuses ids that already exist', async () => {
     const { uc, ctx } = await setup();
-    const imported = await uc.importPalette(
-      { schemaVersion: 1, id: 'p', name: 'P', version: '1.0.0', commands: [{ id: 'pod_install', description: 'x', exec: ['pod'] }] },
-      'test',
-    );
-    expect(imported.ok).toBe(true);
-    await uc.installPalette(ctx.projectId, { id: 'p', version: '1.0.0' });
+    const installed = await uc.installPaletteFile(ctx.projectId, {
+      schemaVersion: 2,
+      id: 'p',
+      name: 'P',
+      version: '1.0.0',
+      commands: [{ id: 'pod_install', description: 'x', exec: ['pod'] }],
+    });
+    expect(installed.ok).toBe(true);
     const r = await uc.requestCommand(ctx, { ...podInstall, params: {}, exec: ['pod', 'install'], args: {} });
     expect(!r.ok && r.error.message).toMatch(/already exists.*run_command/);
   });
@@ -204,6 +206,7 @@ describe('risk hints', () => {
   const spec = (exec: string[], extra: Partial<CommandSpec> = {}): CommandSpec => ({
     id: 'x',
     description: 'x',
+    kind: 'run',
     exec,
     params: {},
     env: [],
@@ -236,9 +239,9 @@ describe('shared Claude login per project', () => {
   it('can be turned off for one project', async () => {
     const { uc, ctx } = await setup();
     await uc.setClaudeLogin({ secret: 'sk-ant-oat01-abcdefghijklmnopqrstuvwxyz' });
-    expect(await uc.claudeCredentialFor(ctx)).not.toBeNull();
+    expect((await uc.claudeLaunchFor(ctx)).credential).not.toBeNull();
     expect((await uc.setSharedClaudeLogin(ctx.projectId, false)).ok).toBe(true);
-    expect(await uc.claudeCredentialFor(ctx)).toBeNull();
+    expect((await uc.claudeLaunchFor(ctx)).credential).toBeNull();
     const view = await uc.getProject(ctx.projectId);
     expect(view.ok && view.value.sharedClaudeLogin).toBe(false);
   });

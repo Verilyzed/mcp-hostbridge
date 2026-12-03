@@ -34,18 +34,15 @@ export interface SandboxRepository {
 
 export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'git' | 'guestUser'>>;
 
-export interface StoredPalette {
-  palette: Palette;
-  /** builtin, file, url or clipboard. */
-  source: string;
-  importedAt: string;
-}
-
-export interface PaletteRepository {
-  list(): Promise<StoredPalette[]>;
-  get(id: string, version: string): Promise<StoredPalette | null>;
-  save(entry: StoredPalette): Promise<void>;
-  delete(id: string, version: string): Promise<void>;
+/**
+ * Content of installed palettes, by the SHA-256 of their canonical JSON. Not a
+ * library: projects pin `id@version` + hash, and this keeps what they pinned.
+ */
+export interface PaletteStore {
+  get(sha256: string): Promise<Palette | null>;
+  save(sha256: string, palette: Palette): Promise<void>;
+  /** Drops content no project pins any more. */
+  retain(keep: ReadonlySet<string>): Promise<void>;
 }
 
 export interface CommandRunRepository {
@@ -68,4 +65,10 @@ export interface CommandRequestRepository {
   listByProject(projectId: string, limit: number): Promise<CommandRequest[]>;
   /** Requests a worktree made since `sinceIso` (rate limit). */
   countSince(worktreeId: string, sinceIso: string): Promise<number>;
+}
+
+/** Small app-wide settings that are not secrets (e.g. the default Claude model): one JSON value per key. */
+export interface AppSettingsRepository {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown): Promise<void>;
 }

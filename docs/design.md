@@ -1,6 +1,6 @@
 # HostBridge
 
-Status: draft · 2026-12-01 · phases 0–7 implemented
+Status: draft · 2026-12-02 · phases 0–8 implemented
 
 ## Overview
 
@@ -79,7 +79,7 @@ The VM sees the project folder and one network endpoint (the MCP server); all ho
 
 - **Web UI** — manage projects, VMs, palettes, approvals and the audit log.
 - **Daemon** — Fastify API with live updates (SSE), MCP server, command runner, SQLite store.
-- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 9; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
+- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 10; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
 - **VS Code extension** — asks the daemon which VM belongs to the open folder and opens a terminal into it.
 
 ## Internal architecture
@@ -93,7 +93,7 @@ flowchart TB
     MCPA["MCP server"]
   end
   subgraph Core["packages/core — no Node imports"]
-    UC["Use cases<br/>CreateWorktree, DeleteWorktree,<br/>RunCommand, ApproveRequest, ImportPalette, …"]
+    UC["Use cases<br/>CreateWorktree, DeleteWorktree,<br/>RunCommand, ApproveRequest, InstallPalette, …"]
     POL["CommandPolicy"]
     DOM["Domain model + Zod schemas"]
     BUS["Domain events"]
@@ -152,9 +152,8 @@ stateDiagram-v2
 | --- | --- |
 | `packages/core` | nothing (only `zod`) |
 | `packages/providers` | `core` |
-| `packages/palettes` | nothing (JSON files) |
 | `packages/guest` | nothing (plain Node script copied into sandboxes) |
-| `apps/daemon` | `core`, `providers`, `palettes`, `guest` |
+| `apps/daemon` | `core`, `providers`, `guest` (and reads `marketplace/` at run time) |
 | `apps/web` | `core` (types and schemas only) |
 | `apps/vscode` | `core` (types and schemas only) |
 
@@ -173,7 +172,7 @@ In mounted mode only the project folder is shared between host and VM; the agent
 1. The user adds a project and picks its folder in the web app.
 2. HostBridge detects the stack (package.json, pyproject, Gradle, Xcode project, devcontainer.json) and proposes a VM image, setup script and matching palettes.
 3. The OrbStack provider creates the VM and mounts *only* that folder at a fixed path, e.g. `/workspace`.
-4. A bootstrap script (run only after isolation is proven) installs Node, Claude Code from Anthropic's signed apt repository (key fingerprint pinned), the HostBridge guest agent, and the apt packages stack detection suggested (phase 8 adds the project's own toolchains, see *Dev tools in sandboxes*), then registers the `hostbridge` MCP server for the VM's default user (`claude mcp add --scope user hostbridge -- hostbridge-mcp`).
+4. A bootstrap script (run only after isolation is proven) installs Node, Claude Code from Anthropic's signed apt repository (key fingerprint pinned), the HostBridge guest agent, and the apt packages stack detection suggested (phase 9 adds the project's own toolchains, see *Dev tools in sandboxes*), then registers the `hostbridge` MCP server for the VM's default user (`claude mcp add --scope user hostbridge -- hostbridge-mcp`).
 5. The user (or the VS Code button) opens a terminal in the VM with `claude` running in `/workspace`.
 6. Edits made by the agent appear on the host instantly; the host IDE, git and tooling see the same files.
 7. When the agent needs a host capability (build an iOS app, run `docker compose`, query a local DB), it calls an MCP tool; HostBridge checks the project's palettes and runs the command on the host.
@@ -297,7 +296,7 @@ The way in is the Claude terminal (web *Open Claude*, VS Code *Switch Worktree�
 - An isolated card shows a *Git* panel instead of the folder: `3 commits to push · 2 new on origin · 4 uncommitted`, with *Fetch*, *Push <branch>* and *Refresh*; the folded row shows the short form (`↑3 ↓2 ±4`). It has no *Open in VS Code*, and its facts say *Host commands: off*.
 - The delete dialog for an isolated worktree counts what lives only in the sandbox (changes, commits on no remote) and offers to push first. A stopped sandbox cannot be checked: start it from the dialog, or tick discard.
 
-**Not in phase 6:** VS Code over SSH, host features as a general concept, auto-approved pushes (all phase 7); the Docker provider (phase 9: its containers can reach services on the Mac's localhost, so it needs its own network design); an isolated main folder.
+**Not in phase 6:** VS Code over SSH, host features as a general concept, auto-approved pushes (all phase 7); the Docker provider (phase 10: its containers can reach services on the Mac's localhost, so it needs its own network design); an isolated main folder.
 
 ## Isolated mode follow-ups (phase 7)
 
@@ -311,7 +310,7 @@ While such a window is connected, VS Code is a channel between the sandbox and t
 
 | Risk while the window is open | Counter-measure |
 | --- | --- |
-| VS Code's git credential bridge (`GIT_ASKPASS` via an IPC socket in the sandbox) answers git's credential questions from the Mac, silently if signed into GitHub in VS Code. The agent runs as the same user (and can usually `sudo`), so it can use the socket too | Checked **before** a window opens, on every path: the daemon reads the Mac's VS Code user settings (default profile and every profile, `HB_VSCODE_USER_DIR`) and refuses to hand out the connection while `git.terminalAuthentication` or `github.gitAuthentication` is not `false` (VS Code's default is on; an unreadable file counts as on). The extension (Mac side of the window, `extensionKind: ui`) offers to turn both off for all windows before opening, and checks again inside an open sandbox window; if the sandbox's own workspace settings turn one back on, it tells you to close the window |
+| VS Code's git credential bridge (`GIT_ASKPASS` via an IPC socket in the sandbox) answers git's credential questions from the Mac, silently if signed into GitHub in VS Code. The agent runs as the same user (and can usually `sudo`), so it can use the socket too | Checked **before** a window opens, on every path: the daemon reads the Mac's VS Code user settings (`HB_VSCODE_USER_DIR`): the default profile and every profile VS Code lists in `globalStorage/storage.json` that has its own settings. Unlisted folders under `profiles/` are skipped; if the list cannot be read, every folder counts and refuses to hand out the connection while `git.terminalAuthentication` or `github.gitAuthentication` is not `false` (VS Code's default is on; an unreadable file counts as on). The extension (Mac side of the window, `extensionKind: ui`) offers to turn both off for all windows before opening, and checks again inside an open sandbox window; if the sandbox's own workspace settings turn one back on, it tells you to close the window |
 | SSH agent forwarding (`ForwardAgent yes` in the user's or OrbStack's ssh config), X11, or a `RemoteForward` to a Mac port | Before handing out the connection, the daemon reads the Mac's effective config (`ssh -G <machine>@orb`) and refuses if anything is forwarded into the sandbox. The sandbox cannot change that config. OrbStack's default (checked on a Mac): `ForwardAgent no` |
 | Settings in the sandbox (`~/.vscode-server/data/Machine/settings.json`) can override the user's for the git extension running there; the agent can switch the bridge back on | Open: the extension checks the user's settings on the Mac, which the sandbox cannot change, but a machine-level override is not ruled out. Follow-up: no `sudo` for the sandbox user in isolated mode, and root-owned VS Code machine settings in the sandbox. Until then, being signed out of GitHub in VS Code removes the silent path |
 | Anything that slipped through stays after the window closes | The isolation probe runs again when the window closes |
@@ -398,9 +397,130 @@ The Git feature serves both modes, so fetching and pushing look and behave the s
 - The git state refreshes when a card opens, after every fetch or push, and when a sandbox starts (*built*). Refreshing when the agent commits (the relay could tell) is left for later.
 - Known limit: the sandbox's status lists every remote-tracking ref and tag, and sandbox output is capped at 4 MB. A repository with roughly 60,000+ refs would cut the list off, and every isolated git operation would then fail with "git status could not be read" (it fails closed, nothing is lost). Fix when it matters: write the ref list to a file (`stdoutFile`) like bundles.
 
-## Dev tools in sandboxes (phase 8)
+## Command palettes, reworked (phase 8)
 
-The agent builds and tests inside the sandbox in both modes (in isolated mode it is the only place code runs), so the sandbox needs the project's toolchains in the versions the project uses. Today the bootstrap installs only Node (for the guest agent), Claude Code and a few apt packages from stack detection. Phase 8 adds three layers; all of it runs inside the sandbox, never on the Mac.
+Decided and built 2026-12-02 (the Flutter keys check on the Mac is pending). Host commands are the reason mounted mode exists, and today they don't carry the daily Flutter work: no `flutter test`, no Melos, no `flutter attach`, and the agent often doesn't find what is there. The model also has one layer too many (built-ins seeded into a library, the library, marketplaces) and the UI is spread over two pages. Phase 8 fixes content, model and UI together. Nothing is released yet, so formats change freely and old data is not migrated.
+
+**What changes, in short**
+
+| | Today | Phase 8 |
+| --- | --- | --- |
+| Where palettes come from | Built-ins seeded into a global library at start; marketplaces import into the same library | **Marketplaces only.** HostBridge ships its own marketplace in this repo (`marketplace/`), on by default; more can be added (git, folder). No library page |
+| Installing | Library version → project | Marketplace version → project, pinned by content hash. A single file can still be installed directly |
+| Long-running tools | Impossible: every run ends at its timeout | **Background commands**: start, read output while running, send declared keys, stop (`flutter run`/`attach` with hot reload, watchers, dev servers) |
+| Allowed values | Fixed `enum` or `pattern` | Also **values read from the project**, e.g. Melos scripts |
+| Agent discovery | `list_commands` + `run_command`; per-command tools off | Per-command tools **on by default**; each palette adds a one-line hint to the MCP instructions |
+| UI | *Palettes* page (library, import, marketplaces) + project sections | One **Commands** section per project (everything the agent can run, where it comes from, settings, updates, *Add palette*), *Marketplaces* in settings, running commands on the worktree card |
+
+**1. Marketplaces only (no library)**
+
+- The HostBridge marketplace is a folder in this repo, `marketplace/` (`index.json` + `palettes/<id>-<version>.json`), read from disk; it updates with HostBridge. It is listed like any source, can be turned off but not removed. Other sources stay as built (git repository or folder, `index.json`).
+- **Installing** writes a reference into `.hostbridge/project.json` and keeps the palette's content in a local store keyed by its SHA-256 (the old library table, now internal, never shown as a list):
+
+  ```json
+  { "schemaVersion": 2,
+    "palettes": [{ "id": "flutter", "version": "2.0.0", "source": "hostbridge", "sha256": "9f2c…" }],
+    "commands": [], "overrides": {}, "mcp": { "commandTools": true } }
+  ```
+
+  The hash pins the content: if a source later serves different content under the same version, it is refused. A teammate opening the project gets the palette from the same source (the HostBridge marketplace is always there; for others, HostBridge says which source to add).
+- **Install from file** (or URL, clipboard) stays, for palettes outside any marketplace: same preview, stored the same way, `source: "file"`.
+- **Updates**: a newer version in a source shows on the project's Commands section with the diff; a change to `exec`, `params`, `env`, `kind`, `input` or the approval needs the user's OK, as today. Never applied automatically.
+- Retired: `seedBuiltins`, `packages/palettes`, the *Palettes* page, *Export as palette* of single library palettes (exporting a project's whole command set stays).
+
+**2. Background commands**
+
+A command with `"kind": "background"` keeps running after `run_command` returns:
+
+```json
+{ "id": "flutter_run", "kind": "background",
+  "description": "Start the app on a device with hot reload; keep it running",
+  "exec": ["flutter", "run", "-d", "{{device}}"],
+  "params": { "device": { "type": "string", "pattern": "[A-Za-z0-9._:-]{1,100}" } },
+  "ready": "Flutter run key commands",
+  "input": { "r": "hot reload", "R": "hot restart", "q": "quit" },
+  "maxDurationSec": 28800, "approval": "ask" }
+```
+
+- **Start** (`run_command`): approved like any command. Returns when `ready` (a regex on the output) matches, the process ends, or after `timeoutSec`, with `runId`, `status: running | finished` and the output so far.
+- **While running**: `get_command_log(runId, offset)` (exists) reads new output; **`send_command_input(runId, key)`** writes one of the declared `input` keys and nothing else (no approval: the keys were approved with the command); **`stop_command(runId)`** ends it (TERM, then KILL). `list_running_commands` shows what runs in this worktree.
+- **Limits**: `maxDurationSec` (default 8 h, max 24 h); at most 3 running per worktree; stopped when the worktree is deleted, its sandbox stops, or the daemon exits (runs left over from a crash are marked interrupted on start). Output kept as a capped ring buffer (oldest dropped, offsets stay valid).
+- **UI**: running commands show on the worktree card with live output, the declared keys as buttons (*Hot reload*), and *Stop*. The audit log records start, each key sent and the end.
+- **Spike first** (on the Mac): does `flutter run`/`attach` take keys from a pipe (no TTY)? If not, run it under a pseudo-terminal (`script`, as the Claude sign-in does) or use `--machine` (JSON over stdin: `app.restart`); the palette format stays the same either way.
+
+**3. Values read from the project**
+
+A string param may take its allowed values from the project: `"valuesFrom": "melos-scripts"`. Providers are a fixed list in HostBridge (strategy registry, not a format a palette can extend), each reading one file in the worktree:
+
+| Provider | Reads | Values |
+| --- | --- | --- |
+| `melos-scripts` | `melos.yaml` `scripts:`, or `pubspec.yaml` `melos: scripts:` (Melos 7) | script names, with their command for the approval dialog |
+| `npm-scripts` | `package.json` `scripts` | script names, with their command |
+
+- Read when the agent lists commands (the tool schema gets the `enum`) and again when it runs; a value not in the list is refused.
+- These files are agent-writable in mounted mode, so the script *body* is the agent's too: commands with `valuesFrom` default to `ask`, and the approval shows the script's current body (*melos run test → `flutter test --coverage`*). Approving trusts that body, like any build that runs project code. Documented in the palette description.
+
+**4. Agent discovery**
+
+- `mcp.commandTools` defaults to **true**: every enabled command is its own MCP tool (`flutter_test`, `melos_run`) with its schema, so the agent sees them like any other tool. `list_commands`/`run_command` stay.
+- A palette may set `agentHint` (one sentence, e.g. *"Flutter and Dart are not installed in this sandbox: use flutter_test, flutter_analyze and melos_run, which run on the Mac."*). Hints of installed palettes go into the MCP server instructions, so the agent reads them at the start of every session.
+
+**5. Content (HostBridge marketplace, first version)**
+
+- `flutter` 2.0.0: `flutter_doctor`, `flutter_devices`, `flutter_emulators`, `flutter_emulator_launch`, `flutter_pub_get`, `flutter_analyze`, **`flutter_test`** (unit and widget tests; optional test path, `--name` filter, coverage flag), `flutter_integration_test`, `flutter_build`, **`flutter_run`** and **`flutter_attach`** (background, `r`/`R`/`q`), `build_runner` (`dart run build_runner build --delete-conflicting-outputs`), `flutter_clean`. The description no longer sends tests to the sandbox (it has no Flutter until phase 9).
+- **`melos`** 1.0.0: `melos_bootstrap`, `melos_list`, `melos_run` (script from `melos-scripts`, `ask`), `melos_clean`.
+- `android-dev`, `ios-dev`, `docker-compose`, `browser-open`, `diagnostics`: moved over, reviewed; `docker compose logs -f` as a background command.
+- Stack detection suggests palettes from the marketplaces: `melos.yaml` or `melos:` in `pubspec.yaml` → `melos`; `pubspec.yaml` → `flutter`; and so on. Suggestions show in the Commands section with *Install*.
+
+**6. UI**
+
+- **Project → Commands** (mounted worktrees only, as today): one list of everything the agent can run, grouped by palette and then *Project commands*. Per command: on/off, approval (*auto / ask / deny*), defaults, a *Run* button for the user, and where it comes from (`flutter 2.0.0 · HostBridge`). Per palette: update chip with diff, *Remove*. Pending command requests at the top of the section. **Add palette** opens a browser over all marketplaces (search, suggested for this project first, preview with warnings and diff, *Install*).
+- **Settings → Marketplaces**: the HostBridge marketplace (on/off) and added sources (add, refresh, remove).
+- **Worktree card**: running background commands (see 2).
+- `.hostbridge/project.json` changes from the agent still wait for review; the review shows the same Commands view, before and after.
+
+**No migration**
+
+Nothing is in production yet, so there is no migration: `project.json` v1 files are refused with a clear message (*remove the palettes and install them again*), and the old library table is dropped. Dev setups start fresh.
+
+**Code shape (as built)**
+
+- Core:
+  - `PaletteStore` port (content by SHA-256) and a `ContentHasher` port.
+  - `palette-sources.ts`: reading indexes and palettes, and loading what a project pinned, also from its source on a teammate's first open.
+  - `palettes.ts`: preview, install, uninstall, updates. `marketplace.ts`: sources, including `ensureBuiltinSource` and on/off, and the catalog. The project.json writer is shared (`configWriter`).
+  - `ProjectValueReader` port: the daemon's `FileProjectValues` reads `melos.yaml`, `pubspec.yaml` (`melos:`) and `package.json` through the folder inspector, so it cannot follow a symlink out of the worktree, and size-capped. It uses a small reader for Melos script maps, since there is no YAML dependency.
+  - `background-runs.ts`: a registry of running entries with an `OutputBuffer` (1 MB ring, absolute offsets), on a `ProcessSupervisor` port. The daemon's `NodeProcessSupervisor` runs one process group per command, merges stdout and stderr, and stops with TERM then KILL after 5 s.
+  - `commands.ts` has one run path for the agent and the user, and branches once on `kind`.
+- MCP: `send_command_input`, `stop_command`, `list_running_commands` (mounted only, reserved names); instructions built from palette hints.
+- Web:
+  - `CommandsSection` (`Commands.tsx`) replaces the *Host commands*, *Palettes* and *Command requests* sections. Per command it has a *Run…* form for the user: no approval, audited as `user`.
+  - `PaletteBrowser`: marketplaces or a file/URL, with a review before install.
+  - `MarketplacesPanel` in Settings.
+  - `RunningCommands` on the worktree card: live output, the declared keys as buttons, *Stop*.
+  - The *Palettes* page and `packages/palettes` are gone.
+
+**Decided while building**
+
+- **Background start without `ready`:** returns after about 1.5 s, so a failed start still shows. With `ready`, it returns when the pattern shows, the process ends, or after `timeoutSec`, while the command keeps running.
+- **Keys:** each key sent is also written into the run's output (`[HostBridge] sent r: hot reload`), so the log shows when a reload happened.
+- **Stack detection and monorepos:**
+  - Flutter (`pubspec.yaml`) and Melos (`melos.yaml`) are found up to three levels deep, so `apps/shop/pubspec.yaml` counts. Every other rule looks at the top folder only, so a Flutter app's `android/` and `ios/` folders don't make it a Gradle or Xcode project.
+  - Build, dependency and hidden folders, and symlinks, are skipped.
+  - Melos 7 (scripts in `pubspec.yaml`) is found through the `melos-scripts` value provider.
+  - Detection runs again when the palette browser opens, so projects added earlier get current suggestions.
+- **Palettes fold** to one line in the Commands section (count, how many ask first, version, source, update), remembered per project.
+- **Who may stop a run:** the agent may stop any background command of its own worktree, including one the user started. Both see the same runs.
+- **Starting does not change git:** it only writes to the audit log and starts a process.
+- **The Flutter keys check is still open** (`pnpm spike:flutter-keys` on the Mac). If `flutter run` ignores keys on a pipe, the supervisor runs it under a pseudo-terminal; the palette format stays the same.
+
+**Open**
+
+- Whether `flutter_run` should pick the device itself when there is exactly one.
+
+## Dev tools in sandboxes (phase 9)
+
+The agent builds and tests inside the sandbox in both modes (in isolated mode it is the only place code runs), so the sandbox needs the project's toolchains in the versions the project uses. Today the bootstrap installs only Node (for the guest agent), Claude Code and a few apt packages from stack detection. Phase 9 adds three layers; all of it runs inside the sandbox, never on the Mac.
 
 **1. Versions from the repository: mise**
 
@@ -488,7 +608,11 @@ flowchart LR
 | --- | --- |
 | `list_commands` | Lists the host commands enabled for this project, with descriptions and parameter schemas |
 | `run_command` | Runs one enabled command by id with typed arguments; returns exit code, stdout, stderr (truncated, with a log id) |
-| `get_command_log` | Fetches the full output of an earlier run |
+| `get_command_log` | Fetches the full output of a run in pages; for a background command that still runs, its live output from an offset |
+| `send_command_input` | Mounted only: sends one declared key (e.g. `r` for hot reload) to a running background command (phase 8) |
+| `stop_command` | Mounted only: stops a background command of this sandbox (phase 8) |
+| `list_running_commands` | Mounted only: the background commands running for this sandbox, with their keys (phase 8) |
+| *one tool per command* | Each enabled command is also its own tool (`flutter_test`, `melos_run`), on by default since phase 8; installed palettes' `agentHint`s are added to the server instructions |
 | `get_project_config` | Returns the project's non-secret settings (paths, mode, enabled palettes) |
 | `request_command` | Proposes a host command no palette offers; blocks until the user runs it once, keeps it, or denies it (see *Command requests*) |
 | `git_fetch` | Isolated worktrees only: the host fetches `origin` and sends what the sandbox lacks into its `origin/*` (see *Isolated mode*) |
@@ -513,13 +637,13 @@ The agent may read the project configuration (`get_project_config`) and propose 
 
 ## Command palettes and marketplace
 
-A palette is a versioned JSON file of command templates; projects install palettes from a marketplace, local files or a URL, and can override individual commands.
+A palette is a versioned JSON file of command templates; projects install palettes from a marketplace (or a single file), pinned by content hash, and can override individual commands. As built in phase 8 (see *Command palettes, reworked*).
 
-**Palette format (draft)**
+**Palette format (`schemaVersion` 2)**
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "id": "ios-dev",
   "name": "iOS development",
   "version": "1.2.0",
@@ -543,22 +667,30 @@ A palette is a versioned JSON file of command templates; projects install palett
 
 **Format rules**
 
-- `schemaVersion` versions the file format; `version` (semver) versions the palette's content. The loader migrates older `schemaVersion`s forward and refuses newer ones with a clear message.
+- `schemaVersion` versions the file format; `version` (semver) versions the palette's content. Until the first release, other `schemaVersion`s are refused with a clear message (no migration of dev data).
 - **Substitution:** `{{name}}` is replaced inside a single argv element only; one placeholder never expands into several arguments. Partial use is allowed (`"--scheme={{scheme}}"`).
 - Values are inserted literally (no shell, so no escaping), but each param's schema must constrain them: `enum`, `pattern`, or `type: "path"`, which is resolved and must stay inside the project root.
 - A param without a constraint is rejected at import unless explicitly marked `"unconstrained": true`, which the import diff highlights.
 - Unknown placeholders or unused params fail validation at import, not at run time.
+- **Phase 8 additions:**
+  - `optional: true` on a param: every exec element using it is left out when no value is given (`"--plain-name={{name}}"`); an optional param has no default.
+  - `flag` on a boolean param, alone in its element: true puts the flag there (`--coverage`), false leaves the element out.
+  - `valuesFrom` on a string param (`melos-scripts`, `npm-scripts`): allowed values read from the worktree; counts as a constraint; not combined with `enum`.
+  - `kind: "background"` with `ready` (regex on the output), `input` (one letter, digit or `?` per key, with what it does) and `maxDurationSec`; these fields only apply to background commands.
+  - `agentHint` on the palette: one sentence for the MCP instructions.
+  - Re-approval is needed for changes to `exec`, `params`, `env`, `approval`, `kind` or `input`.
 
 **Operations**
 
-- **Export:** any palette, or a project's full command set, exports to a `.hbpalette.json` file.
-- **Import:** from file, URL or clipboard. HostBridge shows a diff of every command and its approval policy before it is enabled.
-- **Install to project:** a project references `paletteId@version`; per-project overrides (approval, defaults, disabled commands) are stored separately so palette updates stay clean.
-- **Update:** new versions are offered, never auto-applied; a change to `exec` or `approval` always requires re-approval.
+- **Export:** a project's full command set exports to a `.hbpalette.json` file.
+- **Install to project:** from a marketplace source, or a single file (file, URL or clipboard). The preview shows every command, its approval and warnings (auto runs, background, project-defined values, host variables), and for an update what changed. `project.json` records `{id, version, source, sha256}`; the content is kept in a local store by hash. Command ids must not clash with another installed palette.
+- **Overrides** (approval, defaults, disabled) are stored per project, apart from the palette, so updates stay clean.
+- **Update:** newer versions in the same source are offered, never auto-applied.
 
 **Marketplace**
 
-- v1: a git repository (or a folder) containing palettes plus an `index.json`; HostBridge can be pointed at several such sources, e.g. a team-internal one. Git sources (https or ssh URLs) are shallow-cloned into `~/.hostbridge/marketplaces/<id>` and fast-forwarded on *Update*.
+- HostBridge's own marketplace is the `marketplace/` folder of this repository (source id `hostbridge`): always listed, on by default, can be turned off, not removed.
+- More sources: a git repository (or a folder) containing palettes plus an `index.json`, e.g. a team-internal one; each can be turned off. Git sources (https or ssh URLs) are shallow-cloned into `~/.hostbridge/marketplaces/<id>` and fast-forwarded on *Update*.
 
 ```json
 {
@@ -570,9 +702,9 @@ A palette is a versioned JSON file of command templates; projects install palett
 }
 ```
 
-  Paths must stay inside the source; the palette file's own `id` and `version` must match its index entry. Importing from a marketplace goes through the same preview and rules as any import. Newer versions of installed palettes are shown on the project page, never applied.
+  Paths must stay inside the source; the palette file's own `id` and `version` must match its index entry. Installing from a marketplace goes through the same checks and preview as a file. Newer versions of installed palettes are shown in the project's *Commands* section, never applied.
 - Later (not scheduled): ratings, verified publishers and signed palettes.
-- Starter palettes: `git-host` (push with host credentials; retired in phase 7 for the Git host feature), `docker-compose`, `ios-dev`, `android-dev`, `flutter`, `browser-open`, `db-local`. A `pubspec.yaml` suggests `flutter` and `android-dev`.
+- In the HostBridge marketplace: `flutter` 2.0, `melos`, `docker-compose`, `ios-dev`, `android-dev`, `browser-open`, `diagnostics`. A `pubspec.yaml` suggests `flutter` and `android-dev`, a `melos.yaml` suggests `melos`.
 
 ## Command requests (phase 4)
 
@@ -633,6 +765,12 @@ flowchart LR
 
 **Accepted risk:** the agent runs as the same user as `claude` and can read the credential from its environment or ask the relay for it. A per-VM login has the same exposure; the difference is that one leaked token now works for all sandboxes. The UI says so, and *Sign out* plus a new `setup-token` revokes it.
 
+**Default model (after phase 8).** *Settings → Claude model* sets the model `claude` starts with in every sandbox: an alias (`opus`, `sonnet`, `haiku`, `opusplan`) or a full model id; empty means Claude Code's own default.
+- Stored in SQLite (`app_settings`), not a secret.
+- Handed to the launcher together with the login (`claudeLaunchFor` → `{ credential, model }`). The launcher sets `ANTHROPIC_MODEL` unless the shell already has it. `--model` and `/model` still win.
+- Checked on both sides (letters, digits, `. _ : - [ ]`) because it ends up in an environment variable.
+- It applies to the next start; it does not depend on the project's shared-login choice.
+
 ## Quality of life
 
 Two VS Code integrations remove most of the friction: a button in the web app that opens the project, and an extension that opens Claude inside the VM from the host window.
@@ -652,7 +790,7 @@ Two VS Code integrations remove most of the friction: a button in the web app th
 
 **Other ideas**
 
-- Snapshot / reset VM to its post-bootstrap state (phase 8 builds per-project templates, see *Dev tools in sandboxes*).
+- Snapshot / reset VM to its post-bootstrap state (phase 9 builds per-project templates, see *Dev tools in sandboxes*).
 
 ## Quality of life improvements (phase 5)
 
@@ -754,7 +892,7 @@ hostbridge/
     providers/
       orbstack/      # SandboxProvider implementation
       contract/      # shared contract test suite every provider must pass
-    palettes/        # built-in starter palettes
+  marketplace/       # HostBridge's own palette marketplace (index.json + palettes/)
   docs/
 ```
 
@@ -829,7 +967,9 @@ HostBridge treats the agent in the VM as untrusted; the security of the whole sy
 | Agent reaches other host services or the LAN | VM network restricted to internet egress + the HostBridge endpoint; daemon not bound to LAN interfaces |
 | Command injection via arguments | argv templates, no shell; Zod/JSON-schema validation; `cwd` locked to project root |
 | Agent exfiltrates the shared Claude credential | Only on the sandbox's own relay channel, never on disk; one-click sign-out and rotation in the UI; auth proxy as a later option (see *Claude login*) |
-| Malicious or careless palette from the marketplace | Import diff + explicit approval; `exec` and `approval` changes force re-approval; signed palettes later |
+| Malicious or careless palette from the marketplace | Install preview + explicit approval; pinned by content hash (a source serving other content under the same version is refused); `exec`, `params`, `env`, `approval`, `kind` and `input` changes force re-approval; signed palettes later |
+| Agent edits a project-defined script (`melos.yaml`, `package.json`) that a `valuesFrom` command runs | Values are read again on every run; such commands ask by default and the approval shows the script's current body; approving trusts that body, like any build |
+| Background command left running | At most 3 per worktree; stopped at `maxDurationSec` (default 8 h), with the worktree or its sandbox, and when the daemon exits; runs left from a crash are marked failed on start; only declared keys reach its input |
 | One VM acting for another project | No tokens: identity is the relay channel the daemon opened into that VM |
 | Agent edits `.hostbridge/project.json` to grant itself commands | Only the accepted config (hash in SQLite) is used; disk changes need review |
 | Agent uses `request_command` to talk the user into a dangerous command | Same palette rules as imports (no shell strings, constrained params); risk hints; edit before approving; `auto` blocked for high-risk kept commands; one pending request per sandbox, 10 per hour; tool description tells the agent not to work around denials |
@@ -857,8 +997,9 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 5 · Quality of life ✅ built, check pending | Worktree search, filters, sort and folding, with quick actions on the folded row · foldable project sections with a section bar · audit log filters · branch suggestions when creating a worktree · projects search, ⌘K jump-to and deep links · opt-in browser notifications · *Switch Worktree…* in the VS Code extension | A project with 20 worktrees: typing part of a branch name finds it, worktrees are folded by default, fold state survives a reload, and a notification opens the right worktree (web tests for the filter and fold logic, then by hand) |
 | 6 · Isolated mode ✅ built, check pending | Mode per worktree (*Mounted \| Isolated*) · sandbox with its own clone seeded by a git bundle · `git_fetch` / `git_push` over the host with its credentials (push asks first) · host commands off in isolated worktrees · mode badges, filter, sync line, delete checks inside the sandbox · no git credentials or SSH agent in the sandbox | An isolated worktree on OrbStack: Claude commits in the sandbox, pushes with `git_push` after approval, the branch arrives on `origin`, and the sandbox holds no git credentials and no host mount (`pnpm phase6:check --remote <scratch repo>` on the Mac) |
 | 7 · Isolated mode follow-ups ✅ built, check pending | *Open in VS Code (SSH)* for isolated worktrees with host-side checks (no credential bridge, no agent forwarding, probe again on close) · **host features**: `HostFeature` in core, per-project on/off and approval overrides, *Host features* panel; Git moved into it (auto-approved pushes possible) and serving mounted worktrees too, `git-host` palette retired · **Pull requests** feature for GitHub (`pr_create`, `pr_view`, `pr_checks`, `pr_comment` for the worktree's branch, via the host's `gh` login) · host commands stay off in isolated sandboxes · tags in bundles · fresher git state | An isolated worktree opens in VS Code over SSH, a `git push` to an https remote from its terminal gets no credentials, the Git feature pushes without asking once the project allows it, and the agent opens a draft pull request and reads its checks without any GitHub credential in the sandbox (`pnpm phase7:check --remote <scratch GitHub repo>` on the Mac, then the VS Code window by hand) |
-| 8 · Dev tools in sandboxes | Toolchains from the repository's version files installed with mise (+ Flutter), new provisioning step *Install tools* · project setup script (`.hostbridge/setup.sh` or `devcontainer.json` `postCreateCommand`) run in the sandbox · *Tools* panel · per-project template sandbox cloned for each worktree, rebuilt when version files change (fallback: checksummed download cache on the Mac) | A Flutter project's second isolated worktree is ready with the declared Flutter and Java versions without downloading them again, and the agent runs `flutter test` in the sandbox (`pnpm phase8:check` on the Mac) |
-| 9 · Docker provider | Docker behind the provider interface, with network isolation from the Mac's localhost (internal network + egress proxy) · contract suite green | Both modes run on Docker and the isolation probe proves no host access (`pnpm phase9:check`) |
+| 8 · Command palettes, reworked ✅ built, check pending | Marketplaces only (HostBridge's own in the repo, on by default; no library) · install pinned by content hash, project.json v2 · **background commands** (start, read, send declared keys, stop) · param values read from the project (`melos-scripts`, `npm-scripts`) · per-command MCP tools on by default and palette hints in the MCP instructions · new content: `flutter` 2.0 (`flutter_test`, `flutter_analyze`, `flutter_run`/`flutter_attach` with hot reload, `build_runner`), `melos` · one *Commands* section per project, palette browser, *Marketplaces* in settings, running commands on the worktree card · no migration (dev data starts fresh) | In a Melos/Flutter project the agent runs `melos_run test` (value from the project, approval shows the script), `flutter_test`, starts `flutter_run` on a simulator, hot-reloads with `r` after an edit and stops it (`pnpm phase8:check` on the Mac, then hot reload by hand) |
+| 9 · Dev tools in sandboxes | Toolchains from the repository's version files installed with mise (+ Flutter), new provisioning step *Install tools* · project setup script (`.hostbridge/setup.sh` or `devcontainer.json` `postCreateCommand`) run in the sandbox · *Tools* panel · per-project template sandbox cloned for each worktree, rebuilt when version files change (fallback: checksummed download cache on the Mac) | A Flutter project's second isolated worktree is ready with the declared Flutter and Java versions without downloading them again, and the agent runs `flutter test` in the sandbox (`pnpm phase9:check` on the Mac) |
+| 10 · Docker provider | Docker behind the provider interface, with network isolation from the Mac's localhost (internal network + egress proxy) · contract suite green | Both modes run on Docker and the isolation probe proves no host access (`pnpm phase10:check`) |
 
 Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs), per-project read-only git tokens for private submodules in isolated VMs.
 

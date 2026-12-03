@@ -105,7 +105,7 @@ try {
   if (!flutter.stdout.trim()) {
     console.log('  – flutter is not installed on this Mac; skipping the flutter_devices run');
   } else {
-    await api('POST', `/api/projects/${projectId}/palettes`, { id: 'flutter', version: '1.0.0' });
+    await api('POST', `/api/projects/${projectId}/palettes`, { sourceId: 'hostbridge', id: 'flutter', version: '2.0.0' });
     const devices = await attempt(
       [...prefix, GUEST_NODE, GUEST_SCRIPT, 'call', 'run_command', '{"command":"flutter_devices"}'],
       300_000,

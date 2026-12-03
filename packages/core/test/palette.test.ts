@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { detectStack, diffPalettes, expandExec, type Palette, parsePalette } from '../src';
 
 export const iosPalette = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: 'ios-dev',
   name: 'iOS development',
   version: '1.2.0',
@@ -37,7 +37,8 @@ describe('parsePalette', () => {
   });
 
   it('refuses a newer format version with a clear message', () => {
-    expect(issues({ ...iosPalette, schemaVersion: 2 })[0]).toMatch(/newer than this HostBridge supports/);
+    expect(issues({ ...iosPalette, schemaVersion: 3 })[0]).toMatch(/newer than this HostBridge supports/);
+    expect(issues({ ...iosPalette, schemaVersion: 1 })[0]).toMatch(/older HostBridge; this one reads format 2/);
   });
 
   it.each([
@@ -75,6 +76,51 @@ describe('expandExec', () => {
   });
 });
 
+describe('optional params, flags and background commands', () => {
+  const test = {
+    id: 'flutter_test',
+    description: 'tests',
+    exec: ['flutter', 'test', '--plain-name={{name}}', '{{coverage}}', '{{target}}'],
+    params: {
+      name: { type: 'string', pattern: '[ -~]{1,200}', optional: true },
+      coverage: { type: 'boolean', flag: '--coverage' },
+      target: { type: 'path', optional: true },
+    },
+  };
+
+  it('leaves out every element of a param without a value; a flag is there only when true', () => {
+    expect(issues(withCommand(test))).toEqual([]);
+    expect(expandExec(test.exec, {})).toEqual(['flutter', 'test']);
+    expect(expandExec(test.exec, { name: 'logs in', coverage: '--coverage', target: '/p/test/a_test.dart' })).toEqual([
+      'flutter',
+      'test',
+      '--plain-name=logs in',
+      '--coverage',
+      '/p/test/a_test.dart',
+    ]);
+  });
+
+  it.each([
+    [{ ...test, exec: ['flutter', 'test', '--x={{coverage}}', '{{name}}', '{{target}}'] }, /flag: it must be a whole exec element/],
+    [{ ...test, params: { ...test.params, name: { type: 'string', flag: '--n' } } }, /flag only applies to boolean/],
+    [{ ...test, params: { ...test.params, name: { type: 'string', pattern: 'x', optional: true, default: 'x' } } }, /optional param has no default/],
+    [{ ready: 'x' }, /ready only applies to background commands/],
+    [{ kind: 'background', ready: '(' }, /ready is not a valid regular expression/],
+    [{ kind: 'background', input: { rr: 'two letters' } }, /one letter, digit or \?/],
+    [{ params: { scheme: { type: 'string', valuesFrom: 'melos-scripts', enum: ['a'] }, destination: { type: 'string', unconstrained: true } } }, /valuesFrom and enum cannot be combined/],
+    [{ params: { scheme: { type: 'string', valuesFrom: 'gradle-tasks' }, destination: { type: 'string', unconstrained: true } } }, /Invalid option/],
+  ])('rejects %j', (cmd, message) => {
+    expect(issues(withCommand(cmd)).join(' | ')).toMatch(message);
+  });
+
+  it('accepts a background command with ready, input keys and a duration, and a project-read value', () => {
+    expect(
+      issues(withCommand({ kind: 'background', ready: 'Flutter run key commands', input: { r: 'hot reload', R: 'hot restart' }, maxDurationSec: 3600 })),
+    ).toEqual([]);
+    expect(issues(withCommand({ params: { scheme: { type: 'string', valuesFrom: 'melos-scripts' }, destination: { type: 'string', unconstrained: true } } }))).toEqual([]);
+  });
+});
+
 describe('diffPalettes', () => {
   it('flags exec and approval changes for re-approval', () => {
     const before = parsePalette(iosPalette);
@@ -99,5 +145,16 @@ describe('detectStack', () => {
     expect(info.stacks).toEqual(['node', 'python', 'xcode', 'docker-compose', 'git']);
     expect(info.suggestedPalettes).toEqual(['ios-dev', 'docker-compose']);
     expect(info.aptPackages).toContain('python3');
+  });
+
+  it('finds Flutter and Melos in a monorepo, but not Gradle or Xcode inside a Flutter app', () => {
+    const info = detectStack(['.git', 'melos.yaml', 'apps', 'apps/shop', 'apps/shop/pubspec.yaml', 'apps/shop/android', 'apps/shop/android/build.gradle', 'apps/shop/ios/Runner.xcodeproj']);
+    expect(info.stacks).toEqual(['flutter', 'melos', 'git']);
+    expect(info.suggestedPalettes).toEqual(['flutter', 'android-dev', 'melos']);
+    expect(info.aptPackages).toEqual([]);
+  });
+
+  it('suggests Melos for a Melos 7 workspace (scripts in pubspec.yaml)', () => {
+    expect(detectStack(['pubspec.yaml'], { melosScripts: true }).suggestedPalettes).toContain('melos');
   });
 });

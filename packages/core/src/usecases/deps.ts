@@ -1,10 +1,11 @@
 import type { EventBus } from '../events/bus';
-import type { FolderPicker, HostFolderInspector, ProjectConfigStore } from '../ports/host-folder';
+import type { FolderPicker, HostFolderInspector, ProjectConfigStore, ProjectValueReader } from '../ports/host-folder';
 import type {
   ApprovalRepository,
   CommandRequestRepository,
   CommandRunRepository,
-  PaletteRepository,
+  AppSettingsRepository,
+  PaletteStore,
   ProjectRepository,
   SandboxRepository,
   WorktreeRepository,
@@ -12,11 +13,11 @@ import type {
 import type { SandboxProvider } from '../ports/sandbox-provider';
 import type { GitPort } from '../ports/git';
 import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
-import type { ProcessRunner } from '../ports/process-runner';
+import type { ProcessRunner, ProcessSupervisor } from '../ports/process-runner';
 import type { PullRequestPort } from '../ports/pull-requests';
 import type { SecretStore } from '../ports/secret-store';
 import type { EditorSettingsInspector, RemoteEditorAccess, SshConfigInspector, TerminalAccess } from '../ports/sandbox-provider';
-import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
+import type { BackgroundTasks, Clock, ContentHasher, IdGenerator, TempFiles, Timers } from '../ports/system';
 
 export interface CoreSettings {
   /** Provider image for new sandboxes, e.g. `ubuntu`. */
@@ -47,16 +48,23 @@ export interface CoreDeps {
   provider: SandboxProvider;
   folders: HostFolderInspector;
   configStore: ProjectConfigStore;
-  palettes: PaletteRepository;
+  /** Allowed param values read from project files (Melos scripts, npm scripts). */
+  projectValues: ProjectValueReader;
+  /** Content of installed palettes, by hash. */
+  palettes: PaletteStore;
   runs: CommandRunRepository;
   approvals: ApprovalRepository;
   requests: CommandRequestRepository;
   /** Runs approved commands on the host. */
   runner: ProcessRunner;
+  /** Starts background commands (flutter run, watchers). */
+  supervisor: ProcessSupervisor;
   timers: Timers;
   git: GitPort;
   sources: SourceRepository;
   marketplace: MarketplaceReader;
+  /** Small app-wide settings that are not secrets (default Claude model). */
+  appSettings: AppSettingsRepository;
   /** Host secret storage (Keychain on macOS) for the shared Claude login. */
   secrets: SecretStore;
   /** GitHub pull requests with the user's login (`gh`); absent: the feature reports itself unavailable. */
@@ -72,6 +80,7 @@ export interface CoreDeps {
   folderPicker?: FolderPicker;
   events: EventBus;
   clock: Clock;
+  hash: ContentHasher;
   ids: IdGenerator;
   tasks: BackgroundTasks;
   /** Scratch files for git bundles in transit. */

@@ -1,4 +1,7 @@
-import { DirTempFiles } from '../src/adapters/system';
+import { FsMarketplaceReader } from '../src/adapters/marketplace';
+import { FileProjectValues } from '../src/adapters/project-values';
+import { baseEnv, NodeProcessRunner, NodeProcessSupervisor } from '../src/adapters/process-runner';
+import { DirTempFiles, sha256Hasher } from '../src/adapters/system';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +22,8 @@ import { FileProjectConfigStore, NodeFolderInspector } from '../src/adapters/hos
 import { openDatabase } from '../src/adapters/sqlite/db';
 import {
   SqliteApprovals,
-  SqlitePalettes,
+  SqliteAppSettings,
+  SqlitePaletteStore,
   SqliteProjects,
   SqliteRequests,
   SqliteRuns,
@@ -37,6 +41,8 @@ export async function daemonDeps(
     runner?: ProcessRunner;
     timers?: CoreDeps['timers'];
     git?: CoreDeps['git'];
+    /** Read marketplaces from disk (e.g. HostBridge's own `marketplace/`). */
+    realMarketplace?: boolean;
   } = {},
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'hb-daemon-'));
@@ -48,23 +54,27 @@ export async function daemonDeps(
     projects: new SqliteProjects(db),
     worktrees: new SqliteWorktrees(db),
     sandboxes: new SqliteSandboxes(db),
-    palettes: new SqlitePalettes(db),
+    palettes: new SqlitePaletteStore(db),
+    appSettings: new SqliteAppSettings(db),
     runs: new SqliteRuns(db),
     approvals: new SqliteApprovals(db),
     requests: new SqliteRequests(db),
     provider,
+    projectValues: new FileProjectValues(new NodeFolderInspector()),
     folders: opts.realFolders
       ? new NodeFolderInspector()
       : new FakeFolders({ '/Users/dev/shop': true, '/Users/dev': true }),
     configStore: opts.realFolders ? new FileProjectConfigStore() : new (await import('@hostbridge/core/testing')).FakeConfigStore(),
     runner: opts.runner ?? new RecordingRunner(),
+    supervisor: new NodeProcessSupervisor(),
     timers: opts.timers ?? new ManualTimers(),
     git: opts.git ?? new FakeGit(),
     sources: new SqliteSources(db),
-    marketplace: new FakeMarketplace(),
+    marketplace: opts.realMarketplace ? new FsMarketplaceReader(new NodeProcessRunner(), join(dir, 'marketplaces'), baseEnv()) : new FakeMarketplace(),
     secrets: new InMemorySecrets(),
     events,
     clock: new FixedClock(),
+    hash: sha256Hasher,
     ids: new SequentialIds(),
     tasks,
     tempFiles: new DirTempFiles(join(dir, 'tmp')),

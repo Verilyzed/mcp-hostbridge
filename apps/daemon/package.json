@@ -16,7 +16,6 @@
     "@fastify/static": "^11.0.0",
     "@hostbridge/core": "workspace:*",
     "@hostbridge/guest": "workspace:*",
-    "@hostbridge/palettes": "workspace:*",
     "@hostbridge/provider-fake": "workspace:*",
     "@hostbridge/provider-orbstack": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.32.2",

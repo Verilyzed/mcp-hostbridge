@@ -6,12 +6,12 @@ import { promisify } from 'node:util';
 import { createServer } from 'node:net';
 import { GUEST_NODE, GUEST_SCRIPT, GUEST_WRAPPER_MARK } from '@hostbridge/core';
 import { ManualTimers } from '@hostbridge/core/testing';
-import { builtinPalettes } from '@hostbridge/palettes';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { baseEnv, NodeProcessRunner, NodeProcessSpawner } from '../src/adapters/process-runner';
 import { RelaySupervisor } from '../src/mcp/relay-supervisor';
+import { loadConfig } from '../src/config';
 import { daemonDeps } from './helpers';
 
 /**
@@ -55,7 +55,7 @@ const textOf = (r: unknown) => ((r as { content: { text: string }[] }).content[0
 
 beforeAll(async () => {
   const spawner = new NodeProcessSpawner();
-  env = await daemonDeps({ realFolders: true, runner: new NodeProcessRunner(), timers });
+  env = await daemonDeps({ realFolders: true, realMarketplace: true, runner: new NodeProcessRunner(), timers });
   socket = join(env.dir, 'mcp.sock');
   env.provider.options.spawner = spawner;
   env.provider.options.mapSpawnArgv = (argv) =>
@@ -64,13 +64,13 @@ beforeAll(async () => {
 
   const project = join(env.dir, 'project');
   mkdirSync(project);
-  await env.uc.seedBuiltins(builtinPalettes);
+  await env.uc.ensureBuiltinSource(loadConfig({}).marketplaceDir);
   const added = await env.uc.addProject({ name: 'e2e', hostPath: project });
   if (!added.ok) throw new Error(added.error.message);
   await env.tasks.idle();
   projectId = added.value.id;
   worktreeId = added.value.worktrees[0]?.id ?? '';
-  const installed = await env.uc.installPalette(projectId, { id: 'diagnostics', version: '1.0.0' });
+  const installed = await env.uc.installFromSource(projectId, 'hostbridge', 'diagnostics', '1.0.0');
   if (!installed.ok) throw new Error(installed.error.message);
 
   supervisor = new RelaySupervisor(env.uc, env.events, quiet);
@@ -87,8 +87,21 @@ describe('agent -> host over the relay', () => {
   it('lists the HostBridge tools', async () => {
     const client = await connectClient();
     const tools = (await client.listTools()).tools.map((t) => t.name);
+    // Each command is its own tool too (default), so the agent sees host_info like any tool.
     // The main folder has no branch of its own: of the host features only git_fetch applies.
-    expect(tools).toEqual(['list_commands', 'run_command', 'get_command_log', 'request_command', 'git_fetch', 'get_project_config']);
+    expect(tools).toEqual([
+      'list_commands',
+      'run_command',
+      'get_command_log',
+      'request_command',
+      'send_command_input',
+      'stop_command',
+      'list_running_commands',
+      'host_info',
+      'host_echo',
+      'git_fetch',
+      'get_project_config',
+    ]);
     const commands = JSON.parse(textOf(await client.callTool({ name: 'list_commands', arguments: {} })));
     expect(commands.map((c: { id: string }) => c.id)).toEqual(['host_info', 'host_echo']);
     await client.close();
@@ -145,19 +158,18 @@ describe('agent -> host over the relay', () => {
     await client.close();
   });
 
-  it('exposes commands as their own tools when enabled, and notifies open sessions', async () => {
+  it('exposes commands as their own tools (default), can turn that off, and notifies open sessions', async () => {
     const client = await connectClient();
+    const r = await client.callTool({ name: 'host_info', arguments: {} });
+    expect(JSON.parse(textOf(r)).exitCode).toBe(0);
     let changed = false;
     client.fallbackNotificationHandler = async (n) => {
       if (n.method === 'notifications/tools/list_changed') changed = true;
     };
-    await env.uc.setMcpOptions(projectId, { commandTools: true });
-    await until(() => changed);
-    const tools = (await client.listTools()).tools.map((t) => t.name);
-    expect(tools).toContain('host_info');
-    const r = await client.callTool({ name: 'host_info', arguments: {} });
-    expect(JSON.parse(textOf(r)).exitCode).toBe(0);
     await env.uc.setMcpOptions(projectId, { commandTools: false });
+    await until(() => changed);
+    expect((await client.listTools()).tools.map((t) => t.name)).not.toContain('host_info');
+    await env.uc.setMcpOptions(projectId, { commandTools: true });
     await client.close();
   });
 
@@ -277,6 +289,21 @@ describe('hostbridge-claude: shared Claude login over the relay', () => {
     expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({ hasCompletedOnboarding: true });
   });
 
+  it('starts claude with the default model from Settings, unless the shell chose one', async () => {
+    const modelBin = join(env.dir, 'guest-bin-model');
+    mkdirSync(modelBin, { recursive: true });
+    writeFileSync(join(modelBin, 'claude'), '#!/bin/sh\nprintf "model=%s\\n" "$ANTHROPIC_MODEL"\n');
+    chmodSync(join(modelBin, 'claude'), 0o755);
+    const path = `${modelBin}:${process.env.PATH}`;
+    expect((await launch(socket, { path })).stdout).toBe('model=\n');
+    expect((await env.uc.setClaudeSettings({ model: 'opus' })).ok).toBe(true);
+    expect((await launch(socket, { path })).stdout).toBe('model=opus\n');
+    const own = await launch(socket, { path, argv: ['/usr/bin/env', 'ANTHROPIC_MODEL=haiku', process.execPath, guest, 'claude'] });
+    expect(own.stdout).toBe('model=haiku\n');
+    expect((await env.uc.setClaudeSettings({ model: 'opus; rm -rf ~' })).ok).toBe(false);
+    await env.uc.setClaudeSettings({ model: null });
+  });
+
   it('pre-approves an API key and keeps existing settings', async () => {
     const key = 'sk-ant-api03-e2e-key-abcdefghijklmnopqrstuvwxyz0123';
     writeFileSync(join(home, '.claude.json'), JSON.stringify({ theme: 'dark', hasCompletedOnboarding: true }));
@@ -342,5 +369,57 @@ describe('hostbridge-claude: shared Claude login over the relay', () => {
     const client = await connectClient();
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     await client.close();
+  });
+});
+
+describe('background commands over the relay', () => {
+  const devServer = {
+    schemaVersion: 2,
+    id: 'devserver',
+    name: 'Dev server',
+    version: '1.0.0',
+    agentHint: 'The dev server runs on the Mac: start it with dev_serve.',
+    commands: [
+      {
+        id: 'dev_serve',
+        kind: 'background',
+        description: 'Serve the app and reload on r',
+        // Prints its key help, then answers each key like flutter run does.
+        exec: ['bash', '-c', 'echo "Serving. Keys: r reload"; while IFS= read -r -n1 k; do [ "$k" = q ] && exit 0; echo "reloaded ($k)"; done'],
+        ready: 'Keys: r reload',
+        input: { r: 'reload', q: 'quit' },
+        timeoutSec: 30,
+        approval: 'auto',
+      },
+    ],
+  };
+
+  it('starts one, sends a key, reads the new output, and stops it; the palette hint is in the instructions', async () => {
+    const installed = await env.uc.installPaletteFile(projectId, devServer);
+    if (!installed.ok) throw new Error(installed.error.message);
+    const client = await connectClient();
+    expect(client.getInstructions()).toMatch(/start it with dev_serve/);
+    const tools = (await client.listTools()).tools;
+    expect(tools.find((t) => t.name === 'dev_serve')?.description).toMatch(/keeps running/);
+
+    const started = JSON.parse(textOf(await client.callTool({ name: 'dev_serve', arguments: {} })));
+    expect(started).toMatchObject({ kind: 'background', status: 'running', ready: true, input: { r: 'reload' } });
+    const sent = JSON.parse(textOf(await client.callTool({ name: 'send_command_input', arguments: { runId: started.runId, key: 'r' } })));
+    await until(async () => {
+      const log = JSON.parse(textOf(await client.callTool({ name: 'get_command_log', arguments: { runId: started.runId, offset: sent.outputOffset } })));
+      return /reloaded \(r\)/.test(log.text);
+    });
+    const running = JSON.parse(textOf(await client.callTool({ name: 'list_running_commands', arguments: {} })));
+    expect(running.map((r: { commandId: string }) => r.commandId)).toEqual(['dev_serve']);
+    const refused = await client.callTool({ name: 'send_command_input', arguments: { runId: started.runId, key: 'x' } });
+    expect(refused.isError).toBe(true);
+
+    expect((await client.callTool({ name: 'stop_command', arguments: { runId: started.runId } })).isError).toBeFalsy();
+    expect(JSON.parse(textOf(await client.callTool({ name: 'list_running_commands', arguments: {} })))).toEqual([]);
+    const run = (await env.uc.listRuns(projectId)).find((r) => r.id === started.runId);
+    expect(run).toMatchObject({ status: 'finished', error: 'stopped by the agent' });
+    expect(run?.stdout).toMatch(/sent r: reload[\s\S]*reloaded \(r\)/);
+    await client.close();
+    await env.uc.uninstallPalette(projectId, 'devserver');
   });
 });

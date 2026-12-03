@@ -6,6 +6,7 @@ import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
 import type { EffectiveCommand } from '../policy/command-policy';
 import type { CoreDeps } from './deps';
+import { readProjectValues } from './project-values';
 
 /** Who is calling: bound by the channel the call arrived on, never claimed by the agent. */
 export interface AgentContext {
@@ -61,27 +62,46 @@ export class DecisionGate {
 export function createRunEngine(deps: CoreDeps) {
   const now = () => deps.clock.now().toISOString();
 
-  /** Binds and validates arguments, resolving path params inside the project root. */
+  /**
+   * Binds and validates arguments, resolving path params inside the project
+   * root and checking values read from the project. `notes` are details the
+   * approval shows (what a project-defined script runs).
+   */
   async function bind(
     root: string,
     cmd: EffectiveCommand,
     args: Record<string, unknown>,
-  ): Promise<Result<Record<string, string>, DomainError>> {
+  ): Promise<Result<{ values: Record<string, string>; notes: string[] }, DomainError>> {
     const issues: { path: string; message: string }[] = [];
     const values: Record<string, string> = {};
+    const notes: string[] = [];
     for (const key of Object.keys(args)) {
       if (!(key in cmd.spec.params)) issues.push({ path: key, message: 'unknown argument' });
     }
     for (const [name, spec] of Object.entries(cmd.spec.params)) {
       const value = args[name] ?? spec.default;
       if (value === undefined) {
-        issues.push({ path: name, message: 'is required' });
+        // Optional params and flags are simply left out of the argv.
+        if (!spec.optional && !spec.flag) issues.push({ path: name, message: 'is required' });
         continue;
       }
       const problem = valueProblem(spec, value);
       if (problem) {
         issues.push({ path: name, message: problem });
         continue;
+      }
+      if (spec.flag) {
+        if (value === true) values[name] = spec.flag;
+        continue;
+      }
+      if (spec.valuesFrom) {
+        // Read again on every run: the project file may have changed since the agent listed it.
+        const allowed = await readProjectValues(deps, spec.valuesFrom, root);
+        const hit = allowed.ok ? allowed.value.find((v) => v.value === value) : undefined;
+        if (!allowed.ok) issues.push({ path: name, message: allowed.error });
+        else if (!hit) issues.push({ path: name, message: `must be one of the project's ${spec.valuesFrom}: ${allowed.value.map((v) => v.value).join(', ') || '(none found)'}` });
+        if (!hit) continue;
+        if (hit.detail) notes.push(`${name} ${hit.value} runs: ${hit.detail}`);
       }
       if (spec.type === 'path') {
         const raw = String(value);
@@ -99,7 +119,7 @@ export function createRunEngine(deps: CoreDeps) {
         values[name] = resolved;
       } else values[name] = String(value);
     }
-    return issues.length ? err(errors.invalidArguments(issues)) : ok(values);
+    return issues.length ? err(errors.invalidArguments(issues)) : ok({ values, notes });
   }
 
   async function finishRun(run: CommandRun, patch: Partial<CommandRun>): Promise<CommandRun> {
@@ -145,11 +165,11 @@ export function createRunEngine(deps: CoreDeps) {
     };
   }
 
-  /** Binds arguments and the working folder; the run is saved, not started. */
-  async function prepare(run: CommandRun, cmd: EffectiveCommand, root: string): Promise<Result<CommandRun, DomainError>> {
+  /** Binds arguments and the working folder; the run is saved, not started. `notes` go to the approval. */
+  async function prepare(run: CommandRun, cmd: EffectiveCommand, root: string): Promise<Result<{ run: CommandRun; notes: string[] }, DomainError>> {
     const bound = await bind(root, cmd, run.args);
     if (!bound.ok) return bound;
-    const argv = expandExec(cmd.spec.exec, bound.value);
+    const argv = expandExec(cmd.spec.exec, bound.value.values);
     let cwd = root;
     if (cmd.spec.cwd) {
       const resolved = await deps.folders.resolveInside(root, cmd.spec.cwd);
@@ -158,7 +178,17 @@ export function createRunEngine(deps: CoreDeps) {
     }
     const prepared = { ...run, argv, cwd };
     await deps.runs.save(prepared);
-    return ok(prepared);
+    return ok({ run: prepared, notes: bound.value.notes });
+  }
+
+  /** What a host command gets: PATH, a few basics, and the variables its spec lists. */
+  function hostEnv(cmd: EffectiveCommand): Record<string, string> {
+    const env: Record<string, string> = { PATH: deps.settings.host.path };
+    for (const name of [...BASE_ENV, ...cmd.spec.env]) {
+      const value = deps.settings.host.env[name];
+      if (value !== undefined) env[name] = value;
+    }
+    return env;
   }
 
   /** Runs an allowed, prepared command on the host and records the outcome. */
@@ -167,11 +197,7 @@ export function createRunEngine(deps: CoreDeps) {
     await deps.runs.save(run);
     deps.events.publish({ type: 'CommandRunStarted', at: run.startedAt, projectId: run.projectId, runId: run.id, commandId: run.commandId });
 
-    const env: Record<string, string> = { PATH: deps.settings.host.path };
-    for (const name of [...BASE_ENV, ...cmd.spec.env]) {
-      const value = deps.settings.host.env[name];
-      if (value !== undefined) env[name] = value;
-    }
+    const env = hostEnv(cmd);
     const started = deps.clock.now().getTime();
     try {
       const r = await deps.runner.run(run.argv, {
@@ -245,13 +271,13 @@ export function createRunEngine(deps: CoreDeps) {
     return ok({ ...run, decision: 'approved' });
   }
 
-  return { now, bind, finishRun, newRun, prepare, execute, askUser };
+  return { now, bind, finishRun, newRun, prepare, execute, askUser, hostEnv };
 }
 
 export type RunEngine = ReturnType<typeof createRunEngine>;
 
 /** Says where HostBridge looked, so the fix is on the host side, not a shell wrapper in the command. */
-function notOnPath(program: string, path: string): string {
+export function notOnPath(program: string, path: string): string {
   if (program.includes('/')) return `${program} does not exist on this Mac.`;
   return (
     `${program} was not found on HostBridge's PATH (${path}). HostBridge takes the PATH from your login shell when it starts: ` +

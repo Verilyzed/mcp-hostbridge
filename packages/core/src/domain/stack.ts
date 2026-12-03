@@ -15,6 +15,8 @@ interface Rule {
   suffixes?: string[];
   palettes?: string[];
   apt?: string[];
+  /** Also matched below the top folder (monorepos: apps/app/pubspec.yaml). Otherwise top level only. */
+  nested?: boolean;
 }
 
 const RULES: Rule[] = [
@@ -22,7 +24,9 @@ const RULES: Rule[] = [
   { stack: 'python', names: ['pyproject.toml', 'requirements.txt', 'setup.py'], apt: ['python3', 'python3-venv', 'python3-pip'] },
   { stack: 'go', names: ['go.mod'], apt: ['golang-go'] },
   { stack: 'rust', names: ['Cargo.toml'], apt: ['rustc', 'cargo'] },
-  { stack: 'flutter', names: ['pubspec.yaml'], palettes: ['flutter', 'android-dev'] },
+  { stack: 'flutter', names: ['pubspec.yaml'], palettes: ['flutter', 'android-dev'], nested: true },
+  // Melos 6 and older; Melos 7 keeps its config in pubspec.yaml (`melos:`): see `melosScripts` below.
+  { stack: 'melos', names: ['melos.yaml'], palettes: ['melos'], nested: true },
   { stack: 'xcode', names: ['Package.swift'], suffixes: ['.xcodeproj', '.xcworkspace'], palettes: ['ios-dev'] },
   {
     stack: 'gradle',
@@ -40,12 +44,27 @@ const RULES: Rule[] = [
   { stack: 'git', names: ['.git'] },
 ];
 
-/** Detects stacks from the names of the project's top-level entries. */
-export function detectStack(entries: readonly string[]): StackInfo {
-  const names = new Set(entries);
-  const hits = RULES.filter(
-    (r) => r.names?.some((n) => names.has(n)) || r.suffixes?.some((s) => entries.some((e) => e.endsWith(s))),
-  );
+/** How deep stack detection looks for `nested` rules (e.g. packages/app/pubspec.yaml). */
+export const STACK_SCAN_DEPTH = 3;
+
+/**
+ * Detects stacks from the project's paths (relative, `/`-separated, as deep as
+ * STACK_SCAN_DEPTH). Most rules look at the top folder only, so a Flutter
+ * app's android/ and ios/ folders do not make it a Gradle or Xcode project;
+ * Flutter and Melos are found anywhere (monorepos). `melosScripts`: the
+ * project defines Melos scripts (Melos 7 keeps them in pubspec.yaml).
+ */
+export function detectStack(paths: readonly string[], opts: { melosScripts?: boolean } = {}): StackInfo {
+  const top = paths.filter((p) => !p.includes('/'));
+  const base = (p: string) => p.slice(p.lastIndexOf('/') + 1);
+  const hits = RULES.filter((r) => {
+    const pool = r.nested ? paths.map(base) : top;
+    return (
+      r.names?.some((n) => pool.includes(n)) ||
+      r.suffixes?.some((s) => pool.some((e) => e.endsWith(s))) ||
+      (r.stack === 'melos' && opts.melosScripts === true)
+    );
+  });
   const uniq = (xs: string[]) => [...new Set(xs)];
   return {
     stacks: hits.map((r) => r.stack),

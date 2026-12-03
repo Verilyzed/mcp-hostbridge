@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createReadStream, createWriteStream } from 'node:fs';
-import type { LineProcess, ProcessRunner, ProcessRunOptions, ProcessRunResult, ProcessSpawner } from '@hostbridge/core';
+import type { BackgroundProcess, LineProcess, ProcessRunner, ProcessRunOptions, ProcessRunResult, ProcessSpawner, ProcessSupervisor } from '@hostbridge/core';
 
 const DEFAULT_MAX = 1024 * 1024;
 
@@ -172,6 +172,67 @@ export class NodeProcessSpawner implements ProcessSpawner {
       },
       kill: () => {
         if (!exited) child.kill('SIGTERM');
+      },
+    };
+  }
+}
+
+const STOP_GRACE_MS = 5000;
+
+/**
+ * Background commands: one process group per command (so stopping it also ends
+ * what it started, e.g. Flutter's helpers), stdout and stderr merged, stdin a
+ * pipe for declared keys. Stop: TERM to the group, KILL after a grace period.
+ */
+export class NodeProcessSupervisor implements ProcessSupervisor {
+  start(argv: readonly string[], opts: { cwd: string; env: Record<string, string> }): BackgroundProcess {
+    const [program, ...args] = argv;
+    if (!program) throw new Error('empty argv');
+    const output: ((text: string) => void)[] = [];
+    const exits: ((code: number | null) => void)[] = [];
+    let exited = false;
+    let exitCode: number | null = null;
+    const exitedPromise = new Promise<void>((resolve) => exits.push(() => resolve()));
+    const emit = (text: string) => {
+      for (const h of output) h(text);
+    };
+    const exit = (code: number | null) => {
+      if (exited) return;
+      exited = true;
+      exitCode = code;
+      for (const h of exits) h(code);
+    };
+    const child = spawn(program, args, { cwd: opts.cwd, env: opts.env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', emit);
+    child.stderr.on('data', emit);
+    child.stdin.on('error', () => {});
+    child.on('error', (e: NodeJS.ErrnoException) => {
+      emit(`${e.message}\n`);
+      exit(e.code === 'ENOENT' ? 127 : 126);
+    });
+    child.on('close', (code, signal) => exit(code ?? (signal ? null : 1)));
+    const signalGroup = (sig: NodeJS.Signals) => {
+      try {
+        if (child.pid) process.kill(-child.pid, sig);
+      } catch {
+        /* already gone */
+      }
+    };
+    return {
+      onOutput: (h) => void output.push(h),
+      onExit: (h) => {
+        if (exited) h(exitCode);
+        else exits.push(h);
+      },
+      write: (text) => !exited && child.stdin.writable && child.stdin.write(text) !== undefined,
+      stop: async () => {
+        if (exited) return;
+        signalGroup('SIGTERM');
+        const killer = setTimeout(() => signalGroup('SIGKILL'), STOP_GRACE_MS);
+        await exitedPromise;
+        clearTimeout(killer);
       },
     };
   }

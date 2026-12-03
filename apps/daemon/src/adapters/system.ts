@@ -1,11 +1,13 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '@hostbridge/core';
+import type { BackgroundTasks, Clock, ContentHasher, IdGenerator, TempFiles, Timers } from '@hostbridge/core';
 import type { FastifyBaseLogger } from 'fastify';
 
 export const systemClock: Clock = { now: () => new Date() };
+
+export const sha256Hasher: ContentHasher = { sha256: (text) => createHash('sha256').update(text, 'utf8').digest('hex') };
 
 export const realTimers: Timers = {
   after(ms, fn) {

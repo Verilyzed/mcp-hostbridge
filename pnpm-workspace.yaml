@@ -2,7 +2,6 @@ packages:
   - apps/*
   - packages/core
   - packages/guest
-  - packages/palettes
   - packages/providers/*
 
 # The repo is shared between the macOS host (where the daemon runs) and Linux

@@ -1,100 +1,60 @@
 import { errors, type DomainError } from '../domain/errors';
 import {
   AddSourceInput,
+  BUILTIN_SOURCE_ID,
+  type CatalogEntry,
   compareVersions,
-  MarketIndex,
-  type MarketEntry,
   type MarketplaceSource,
   sourceLocationProblem,
 } from '../domain/marketplace';
 import { err, ok, type Result } from '../domain/result';
 import type { CoreDeps } from './deps';
-import { type PalettePreview, paletteUseCases } from './palettes';
+import { readIndex } from './palette-sources';
+import { refreshStack } from './stack';
 
-export interface PaletteUpdate {
-  paletteId: string;
-  installed: string;
-  available: string;
-  /** `library` or the marketplace source's name. */
-  from: string;
-  sourceId: string | null;
-}
-
+/** Marketplace sources (HostBridge's own plus added ones) and the catalog the palette browser shows. */
 export function marketplaceUseCases(deps: CoreDeps) {
-  const palettes = paletteUseCases(deps);
   const now = () => deps.clock.now().toISOString();
+  const changed = (sourceId: string) => deps.events.publish({ type: 'MarketplaceChanged', at: now(), sourceId });
 
-  async function readIndex(source: MarketplaceSource): Promise<Result<MarketIndex, DomainError>> {
-    let text: string;
+  async function refresh(source: MarketplaceSource): Promise<MarketplaceSource> {
+    let lastError: string | null = null;
     try {
-      text = await deps.marketplace.readFile(source, 'index.json');
+      await deps.marketplace.refresh(source);
+      const index = await readIndex(deps, source);
+      if (!index.ok) lastError = index.error.message;
     } catch (e) {
-      return err(errors.sourceInvalid(`${source.name}: cannot read index.json: ${(e as Error).message}`));
+      lastError = (e as Error).message;
     }
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch (e) {
-      return err(errors.sourceInvalid(`${source.name}: index.json is not valid JSON: ${(e as Error).message}`));
-    }
-    const parsed = MarketIndex.safeParse(json);
-    if (!parsed.success) {
-      return err(
-        errors.sourceInvalid(
-          `${source.name}: invalid index.json: ${parsed.error.issues
-            .slice(0, 3)
-            .map((i) => `${i.path.join('.')}: ${i.message}`)
-            .join('; ')}`,
-        ),
-      );
-    }
-    return ok(parsed.data);
-  }
-
-  async function entries(source: MarketplaceSource): Promise<Result<MarketEntry[], DomainError>> {
-    const index = await readIndex(source);
-    if (!index.ok) return index;
-    const library = await deps.palettes.list();
-    return ok(
-      index.value.palettes.map((p) => {
-        const versions = library.filter((s) => s.palette.id === p.id).map((s) => s.palette.version);
-        return {
-          sourceId: source.id,
-          sourceName: source.name,
-          id: p.id,
-          version: p.version,
-          name: p.name ?? p.id,
-          description: p.description ?? '',
-          path: p.path,
-          inLibrary: versions.includes(p.version),
-          newer: versions.length > 0 && versions.every((v) => compareVersions(p.version, v) > 0),
-        };
-      }),
-    );
-  }
-
-  async function loadPalette(sourceId: string, id: string, version: string) {
-    const source = await deps.sources.get(sourceId);
-    if (!source) return err(errors.sourceNotFound(sourceId));
-    const index = await readIndex(source);
-    if (!index.ok) return index;
-    const entry = index.value.palettes.find((p) => p.id === id && p.version === version);
-    if (!entry) return err(errors.paletteNotFound(id, version));
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await deps.marketplace.readFile(source, entry.path));
-    } catch (e) {
-      return err(errors.sourceInvalid(`${source.name}: cannot read ${entry.path}: ${(e as Error).message}`));
-    }
-    const meta = raw as { id?: unknown; version?: unknown };
-    if (meta.id !== id || meta.version !== version) {
-      return err(errors.sourceInvalid(`${source.name}: ${entry.path} is ${String(meta.id)}@${String(meta.version)}, index says ${id}@${version}`));
-    }
-    return ok({ source, raw });
+    const next = { ...source, lastRefreshedAt: now(), lastError };
+    await deps.sources.save(next);
+    changed(source.id);
+    return next;
   }
 
   return {
     listSources: () => deps.sources.list(),
+
+    /**
+     * Makes sure HostBridge's own marketplace is listed and points at this
+     * install's `marketplace/` folder. Keeps the user's on/off choice.
+     */
+    async ensureBuiltinSource(location: string): Promise<MarketplaceSource> {
+      const existing = await deps.sources.get(BUILTIN_SOURCE_ID);
+      const source: MarketplaceSource = {
+        id: BUILTIN_SOURCE_ID,
+        name: 'HostBridge',
+        kind: 'folder',
+        location,
+        builtin: true,
+        enabled: existing?.enabled ?? true,
+        lastRefreshedAt: existing?.lastRefreshedAt ?? null,
+        lastError: existing?.lastError ?? null,
+        createdAt: existing?.createdAt ?? now(),
+      };
+      await deps.sources.save(source);
+      return refresh(source);
+    },
 
     async addSource(raw: unknown): Promise<Result<MarketplaceSource, DomainError>> {
       const parsed = AddSourceInput.safeParse(raw);
@@ -106,79 +66,85 @@ export function marketplaceUseCases(deps: CoreDeps) {
       const source: MarketplaceSource = {
         id: deps.ids.next('src'),
         ...parsed.data,
+        builtin: false,
+        enabled: true,
         lastRefreshedAt: null,
         lastError: null,
         createdAt: now(),
       };
       await deps.sources.save(source);
-      const refreshed = await this.refreshSource(source.id);
-      return refreshed.ok ? refreshed : ok({ ...source, lastError: refreshed.error.message });
+      return ok(await refresh(source));
     },
 
     async refreshSource(sourceId: string): Promise<Result<MarketplaceSource, DomainError>> {
       const source = await deps.sources.get(sourceId);
       if (!source) return err(errors.sourceNotFound(sourceId));
-      let lastError: string | null = null;
-      try {
-        await deps.marketplace.refresh(source);
-        const index = await readIndex(source);
-        if (!index.ok) lastError = index.error.message;
-      } catch (e) {
-        lastError = (e as Error).message;
-      }
-      const next = { ...source, lastRefreshedAt: now(), lastError };
+      const next = await refresh(source);
+      return next.lastError ? err(errors.sourceInvalid(next.lastError)) : ok(next);
+    },
+
+    /** Off: not browsed and offers no updates. Installed palettes keep working (their content is stored). */
+    async setSourceEnabled(sourceId: string, enabled: boolean): Promise<Result<MarketplaceSource, DomainError>> {
+      const source = await deps.sources.get(sourceId);
+      if (!source) return err(errors.sourceNotFound(sourceId));
+      const next = { ...source, enabled };
       await deps.sources.save(next);
-      deps.events.publish({ type: 'MarketplaceChanged', at: now(), sourceId });
-      return lastError ? err(errors.sourceInvalid(lastError)) : ok(next);
+      changed(sourceId);
+      return ok(next);
     },
 
     async removeSource(sourceId: string): Promise<Result<null, DomainError>> {
       const source = await deps.sources.get(sourceId);
       if (!source) return err(errors.sourceNotFound(sourceId));
+      if (source.builtin) return err(errors.invalidArguments([{ path: 'source', message: `${source.name} ships with HostBridge: turn it off instead` }]));
       await deps.marketplace.forget(source).catch(() => {});
       await deps.sources.delete(sourceId);
-      deps.events.publish({ type: 'MarketplaceChanged', at: now(), sourceId });
+      changed(sourceId);
       return ok(null);
     },
 
-    async browseSource(sourceId: string): Promise<Result<MarketEntry[], DomainError>> {
-      const source = await deps.sources.get(sourceId);
-      if (!source) return err(errors.sourceNotFound(sourceId));
-      return entries(source);
-    },
-
-    async previewFromSource(sourceId: string, id: string, version: string): Promise<Result<PalettePreview, DomainError>> {
-      const loaded = await loadPalette(sourceId, id, version);
-      return loaded.ok ? palettes.previewPalette(loaded.value.raw) : loaded;
-    },
-
-    /** Same rules as any import: validated, previewed by the user, immutable once in the library. */
-    async importFromSource(sourceId: string, id: string, version: string): Promise<Result<PalettePreview, DomainError>> {
-      const loaded = await loadPalette(sourceId, id, version);
-      return loaded.ok ? palettes.importPalette(loaded.value.raw, `market:${loaded.value.source.name}`.slice(0, 40)) : loaded;
-    },
-
-    /** Newer versions of a project's palettes, in the library or a source. Offered, never applied. */
-    async paletteUpdates(projectId: string): Promise<Result<PaletteUpdate[], DomainError>> {
-      const project = await deps.projects.get(projectId);
-      if (!project) return err(errors.projectNotFound(projectId));
-      const library = await deps.palettes.list();
-      const market: MarketEntry[] = [];
-      for (const s of await deps.sources.list()) {
-        const e = await entries(s);
-        if (e.ok) market.push(...e.value);
+    /**
+     * Every palette in the enabled sources, newest version of each per source,
+     * for one project: installed version, newer, fits its stack. Suggested first.
+     */
+    async browseCatalog(projectId: string): Promise<Result<{ entries: CatalogEntry[]; problems: string[] }, DomainError>> {
+      const found = await deps.projects.get(projectId);
+      if (!found) return err(errors.projectNotFound(projectId));
+      // Suggestions follow the folder as it is now, not as it was when the project was added.
+      const project = await refreshStack(deps, found);
+      const installed = new Map(project.config.palettes.map((r) => [r.id, r.version]));
+      const suggested = new Set(project.stack.suggestedPalettes);
+      const entries: CatalogEntry[] = [];
+      const problems: string[] = [];
+      for (const source of await deps.sources.list()) {
+        if (!source.enabled) continue;
+        const index = await readIndex(deps, source);
+        if (!index.ok) {
+          problems.push(index.error.message);
+          continue;
+        }
+        const newest = new Map<string, (typeof index.value.palettes)[number]>();
+        for (const p of index.value.palettes) {
+          const seen = newest.get(p.id);
+          if (!seen || compareVersions(p.version, seen.version) > 0) newest.set(p.id, p);
+        }
+        for (const p of newest.values()) {
+          const have = installed.get(p.id) ?? null;
+          entries.push({
+            sourceId: source.id,
+            sourceName: source.name,
+            id: p.id,
+            version: p.version,
+            name: p.name ?? p.id,
+            description: p.description ?? '',
+            installedVersion: have,
+            newer: have !== null && compareVersions(p.version, have) > 0,
+            suggested: suggested.has(p.id),
+          });
+        }
       }
-      const updates: PaletteUpdate[] = [];
-      for (const ref of project.config.palettes) {
-        const candidates: { version: string; from: string; sourceId: string | null }[] = [
-          ...library.filter((s) => s.palette.id === ref.id).map((s) => ({ version: s.palette.version, from: 'library', sourceId: null })),
-          ...market.filter((m) => m.id === ref.id).map((m) => ({ version: m.version, from: m.sourceName, sourceId: m.sourceId })),
-        ].filter((c) => compareVersions(c.version, ref.version) > 0);
-        candidates.sort((a, b) => compareVersions(b.version, a.version) || (a.sourceId ? 1 : -1));
-        const best = candidates[0];
-        if (best) updates.push({ paletteId: ref.id, installed: ref.version, available: best.version, from: best.from, sourceId: best.sourceId });
-      }
-      return ok(updates);
+      entries.sort((a, b) => Number(b.suggested) - Number(a.suggested) || a.name.localeCompare(b.name));
+      return ok({ entries, problems });
     },
   };
 }

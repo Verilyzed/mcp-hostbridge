@@ -105,7 +105,7 @@ export function commandRequestUseCases(deps: CoreDeps) {
         approved: null,
         reason,
         args,
-        preview: expandExec(spec.exec, bound.value),
+        preview: expandExec(spec.exec, bound.value.values),
         risks: assessRisks(spec),
         status: 'pending',
         decisionNote: null,
@@ -146,7 +146,7 @@ export function commandRequestUseCases(deps: CoreDeps) {
         );
       }
       await deps.requests.save({ ...decided, runId: run.id });
-      const result = await engine.execute(prepared.value, cmd);
+      const result = await engine.execute(prepared.value.run, cmd);
       if (!result.ok) return result;
       return ok({
         requestId: request.id,

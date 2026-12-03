@@ -5,6 +5,7 @@ import type {
   ClaudeLoginKind,
   CommandRequest,
   ClaudeLoginStatus,
+  ClaudeSettings,
   CommandInfo,
   CommandOverride,
   CommandRun,
@@ -18,13 +19,14 @@ import type {
   PushResult,
   GitState,
   WorkspaceMode,
-  MarketEntry,
+  CatalogEntry,
+  InstalledPalette,
   MarketplaceSource,
   PaletteUpdate,
   IsolationReport,
-  Palette,
   PaletteDiff,
   PalettePreview,
+  RunningCommand,
   ProjectView,
   ProviderInfo,
   Worktree,
@@ -52,12 +54,6 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
-export interface StoredPalette {
-  palette: Palette;
-  source: string;
-  importedAt: string;
-}
-
 export interface ChannelStatus {
   worktreeId: string;
   projectId: string;
@@ -76,11 +72,23 @@ export interface SignInState {
   startedAt: string | null;
 }
 
-export type PaletteInput = { palette: unknown; source?: string } | { url: string };
+/** A palette from a marketplace source, or a single file (pasted, picked or by https URL). */
+export type PaletteChoice = { sourceId: string; id: string; version: string } | { palette: unknown; source?: string } | { url: string };
+
+/** Output of a run from an offset (live while a background command runs). */
+export interface RunOutput {
+  runId: string;
+  text: string;
+  offset: number;
+  total: number;
+  running: boolean;
+}
 
 export const api = {
   provider: () => call<ProviderInfo>('GET', '/api/provider'),
   claudeLogin: () => call<ClaudeLoginStatus>('GET', '/api/settings/claude-login'),
+  claudeSettings: () => call<ClaudeSettings>('GET', '/api/settings/claude'),
+  setClaudeSettings: (settings: ClaudeSettings) => call<ClaudeSettings>('PUT', '/api/settings/claude', settings),
   setClaudeLogin: (input: { secret: string; kind?: ClaudeLoginKind }) =>
     call<ClaudeLoginStatus>('PUT', '/api/settings/claude-login', input),
   clearClaudeLogin: () => call<void>('DELETE', '/api/settings/claude-login'),
@@ -130,11 +138,21 @@ export const api = {
     call<MarketplaceSource>('POST', '/api/marketplace/sources', input),
   removeSource: (id: string) => call<void>('DELETE', `/api/marketplace/sources/${id}`),
   refreshSource: (id: string) => call<MarketplaceSource>('POST', `/api/marketplace/sources/${id}/refresh`),
-  sourceEntries: (id: string) => call<MarketEntry[]>('GET', `/api/marketplace/sources/${id}/entries`),
-  previewFromSource: (id: string, ref: { id: string; version: string }) =>
-    call<PalettePreview>('POST', `/api/marketplace/sources/${id}/preview`, ref),
-  importFromSource: (id: string, ref: { id: string; version: string }) =>
-    call<PalettePreview>('POST', `/api/marketplace/sources/${id}/import`, ref),
+  setSourceEnabled: (id: string, enabled: boolean) => call<MarketplaceSource>('PUT', `/api/marketplace/sources/${id}/enabled`, { enabled }),
+
+  /** Palettes in a project: installed ones, the catalog of all enabled marketplaces, preview and install. */
+  installed: (projectId: string) => call<InstalledPalette[]>('GET', `/api/projects/${projectId}/palettes`),
+  catalog: (projectId: string) => call<{ entries: CatalogEntry[]; problems: string[] }>('GET', `/api/projects/${projectId}/catalog`),
+  previewPalette: (projectId: string, choice: PaletteChoice) => call<PalettePreview>('POST', `/api/projects/${projectId}/palettes/preview`, choice),
+  installPalette: (projectId: string, choice: PaletteChoice) => call<{ diff: PaletteDiff }>('POST', `/api/projects/${projectId}/palettes`, choice),
+
+  /** Host commands the user runs, and background commands (flutter run …). */
+  runCommand: (worktreeId: string, commandId: string, args: Record<string, unknown>) =>
+    call<{ runId: string; exitCode: number | null; kind?: 'background' }>('POST', `/api/worktrees/${worktreeId}/commands/${encodeURIComponent(commandId)}`, { args }),
+  running: (projectId: string) => call<RunningCommand[]>('GET', `/api/projects/${projectId}/running`),
+  runOutput: (runId: string, offset: number) => call<RunOutput>('GET', `/api/runs/${runId}/output?offset=${offset}`),
+  sendKey: (runId: string, key: string) => call<unknown>('POST', `/api/runs/${runId}/input`, { key }),
+  stopRun: (runId: string) => call<unknown>('POST', `/api/runs/${runId}/stop`),
 
   commands: (id: string) => call<{ commands: CommandInfo[]; problems: string[] }>('GET', `/api/projects/${id}/commands`),
   runs: (id: string) => call<CommandRun[]>('GET', `/api/projects/${id}/runs?limit=100`),
@@ -146,15 +164,9 @@ export const api = {
   config: (id: string) => call<ConfigReview>('GET', `/api/projects/${id}/config`),
   acceptConfig: (id: string, hash: string | null) => call<unknown>('POST', `/api/projects/${id}/config/accept`, { hash }),
   revertConfig: (id: string) => call<unknown>('POST', `/api/projects/${id}/config/revert`),
-  install: (id: string, ref: { id: string; version: string }) =>
-    call<{ diff: PaletteDiff }>('POST', `/api/projects/${id}/palettes`, ref),
   uninstall: (id: string, paletteId: string) => call<unknown>('DELETE', `/api/projects/${id}/palettes/${paletteId}`),
   setOverride: (id: string, commandId: string, override: CommandOverride | null) =>
     call<unknown>('PUT', `/api/projects/${id}/overrides/${commandId}`, override),
   setMcp: (id: string, commandTools: boolean) => call<unknown>('PUT', `/api/projects/${id}/mcp`, { commandTools }),
 
-  palettes: () => call<StoredPalette[]>('GET', '/api/palettes'),
-  previewPalette: (input: PaletteInput) => call<PalettePreview>('POST', '/api/palettes/preview', input),
-  importPalette: (input: PaletteInput) => call<PalettePreview>('POST', '/api/palettes/import', input),
-  removePalette: (id: string, version: string) => call<void>('DELETE', `/api/palettes/${id}/${version}`),
 };

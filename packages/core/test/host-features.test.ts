@@ -175,15 +175,3 @@ describe('parseGitHubRemote', () => {
     (url) => expect(parseGitHubRemote(url, hosts)).toBeNull(),
   );
 });
-
-describe('retired palettes', () => {
-  it('ignores an installed git-host and tells the user to uninstall it', async () => {
-    const h = await mounted();
-    const p = await h.deps.projects.get(h.projectId);
-    if (!p) throw new Error('no project');
-    await h.deps.projects.save({ ...p, config: { ...p.config, palettes: [{ id: 'git-host', version: '1.1.0' }] } });
-    const list = await h.uc.listProjectCommands(h.projectId);
-    expect(list.ok && list.value.commands).toEqual([]);
-    expect(list.ok && list.value.problems.join(' ')).toMatch(/git-host is retired.*Uninstall/);
-  });
-});

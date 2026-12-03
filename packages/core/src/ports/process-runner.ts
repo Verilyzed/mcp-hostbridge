@@ -38,6 +38,23 @@ export interface ProcessSpawner {
   spawn(argv: readonly string[], opts?: { env?: Record<string, string>; cwd?: string }): LineProcess;
 }
 
+/** A long-running host process (a background command): raw output, raw input, stop. */
+export interface BackgroundProcess {
+  /** Output as it arrives (stdout and stderr interleaved, UTF-8). */
+  onOutput(handler: (text: string) => void): void;
+  /** Exit code, or null when ended by a signal. Called once. */
+  onExit(handler: (code: number | null) => void): void;
+  /** Writes text to stdin as is (no newline added). False once the process is gone. */
+  write(text: string): boolean;
+  /** TERM, then KILL after a grace period; resolves when it has exited. */
+  stop(): Promise<void>;
+}
+
+/** Starts background commands. Never through a shell. A missing program ends with exit code 127. */
+export interface ProcessSupervisor {
+  start(argv: readonly string[], opts: { cwd: string; env: Record<string, string> }): BackgroundProcess;
+}
+
 /** Runs one program with an argv array. Never through a shell. */
 export interface ProcessRunner {
   run(argv: readonly string[], opts?: ProcessRunOptions): Promise<ProcessRunResult>;

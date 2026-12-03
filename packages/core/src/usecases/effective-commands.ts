@@ -1,8 +1,9 @@
-import { parseCommandSpec, type CommandSpec, type ParamSpec, RESERVED_TOOL_NAMES, RETIRED_PALETTES } from '../domain/palette';
+import { parseCommandSpec, type CommandSpec, type ParamSpec, RESERVED_TOOL_NAMES } from '../domain/palette';
 import { PROJECT_COMMANDS } from '../domain/project-config';
 import type { Project } from '../domain/project';
 import { type EffectiveCommand } from '../policy/command-policy';
 import type { CoreDeps } from './deps';
+import { loadInstalled } from './palette-sources';
 
 export interface ResolvedCommands {
   commands: EffectiveCommand[];
@@ -16,17 +17,13 @@ export async function resolveCommands(deps: CoreDeps, project: Project): Promise
   const problems: string[] = [];
   const taken = new Map<string, string>();
   for (const ref of project.config.palettes) {
-    const retired = RETIRED_PALETTES[ref.id];
-    if (retired) {
-      problems.push(`Palette ${ref.id} is retired: ${retired}. Uninstall it from this project.`);
+    const loaded = await loadInstalled(deps, ref);
+    if (!loaded.ok) {
+      problems.push(loaded.error);
       continue;
     }
-    const stored = await deps.palettes.get(ref.id, ref.version);
-    if (!stored) {
-      problems.push(`Palette ${ref.id}@${ref.version} is not in the library; import it to use its commands`);
-      continue;
-    }
-    for (const spec of stored.palette.commands) {
+    const palette = loaded.value;
+    for (const spec of palette.commands) {
       if ((RESERVED_TOOL_NAMES as readonly string[]).includes(spec.id)) {
         problems.push(`Command ${spec.id} from ${ref.id} is ignored: HostBridge itself provides ${spec.id}`);
         continue;
@@ -43,7 +40,7 @@ export async function resolveCommands(deps: CoreDeps, project: Project): Promise
         paletteId: ref.id,
         paletteVersion: ref.version,
         disabled: override.disabled === true,
-        requiresOs: stored.palette.requires?.os ?? null,
+        requiresOs: palette.requires?.os ?? null,
       });
     }
   }
@@ -84,8 +81,11 @@ function applyOverride(
   return { ...spec, approval: approval ?? spec.approval, params };
 }
 
-/** JSON Schema for a command's params, as shown to the agent. */
-export function paramsJsonSchema(spec: CommandSpec): Record<string, unknown> {
+/**
+ * JSON Schema for a command's params, as shown to the agent. `values`: the
+ * allowed values of `valuesFrom` params, read from the worktree.
+ */
+export function paramsJsonSchema(spec: CommandSpec, values: Readonly<Record<string, string[]>> = {}): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   for (const [name, p] of Object.entries(spec.params)) {
@@ -96,11 +96,17 @@ export function paramsJsonSchema(spec: CommandSpec): Record<string, unknown> {
       s.description = `${p.description ? `${p.description}. ` : ''}Path inside the project, relative or under /workspace`;
     } else s.type = p.type;
     if (p.enum) s.enum = p.enum;
+    if (p.valuesFrom) {
+      const list = values[name] ?? [];
+      if (list.length) s.enum = list;
+      else s.description = `${p.description ? `${p.description}. ` : ''}None found in the project (${p.valuesFrom})`;
+    }
     if (p.pattern) s.pattern = `^(?:${p.pattern})$`;
     if (p.minimum !== undefined) s.minimum = p.minimum;
     if (p.maximum !== undefined) s.maximum = p.maximum;
+    if (p.flag) s.description = `${p.description ? `${p.description}. ` : ''}Adds ${p.flag}`;
     if (p.default !== undefined) s.default = p.default;
-    else required.push(name);
+    else if (!p.optional && !p.flag) required.push(name);
     properties[name] = s;
   }
   return { type: 'object', properties, required, additionalProperties: false };

@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 2,
+  "id": "ios-dev",
+  "name": "iOS development",
+  "version": "1.0.0",
+  "description": "Build and test Xcode projects on the host. Builds run project code on the host: keep approval on ask unless you trust the agent's edits.",
+  "requires": {
+    "os": [
+      "darwin"
+    ],
+    "binaries": [
+      "xcodebuild",
+      "xcrun"
+    ]
+  },
+  "commands": [
+    {
+      "id": "ios_simulators",
+      "description": "List available iOS simulators",
+      "exec": [
+        "xcrun",
+        "simctl",
+        "list",
+        "devices",
+        "available"
+      ],
+      "timeoutSec": 60,
+      "approval": "auto"
+    },
+    {
+      "id": "ios_build",
+      "description": "Build a scheme for a simulator",
+      "exec": [
+        "xcodebuild",
+        "-scheme",
+        "{{scheme}}",
+        "-destination",
+        "{{destination}}",
+        "build"
+      ],
+      "params": {
+        "scheme": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9_ .-]{1,100}"
+        },
+        "destination": {
+          "type": "string",
+          "pattern": "platform=iOS Simulator,(name|id)=[A-Za-z0-9 ()._-]{1,100}(,OS=[0-9.]+|,OS=latest)?",
+          "default": "platform=iOS Simulator,name=iPhone 16"
+        }
+      },
+      "timeoutSec": 1800,
+      "approval": "ask"
+    },
+    {
+      "id": "ios_test",
+      "description": "Run a scheme's tests on a simulator",
+      "exec": [
+        "xcodebuild",
+        "-scheme",
+        "{{scheme}}",
+        "-destination",
+        "{{destination}}",
+        "test"
+      ],
+      "params": {
+        "scheme": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9_ .-]{1,100}"
+        },
+        "destination": {
+          "type": "string",
+          "pattern": "platform=iOS Simulator,(name|id)=[A-Za-z0-9 ()._-]{1,100}(,OS=[0-9.]+|,OS=latest)?",
+          "default": "platform=iOS Simulator,name=iPhone 16"
+        }
+      },
+      "timeoutSec": 3600,
+      "approval": "ask"
+    }
+  ],
+  "agentHint": "Xcode runs on the user's Mac: list simulators with ios_simulators, build and test with ios_build and ios_test."
+}

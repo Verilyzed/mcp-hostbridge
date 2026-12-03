@@ -141,13 +141,17 @@ export class RelaySupervisor {
         return;
       }
       queued.push(message);
-      const server = createMcpServer(this.uc, ctx);
-      c.servers.add(server);
-      transport.onclose = () => c.servers.delete(server);
-      server
-        .connect(transport)
-        .then(() => {
-          for (const m of queued.splice(0)) transport.onmessage?.(m);
+      // The installed palettes' hints go into the instructions the agent reads first.
+      void this.uc
+        .agentHints(ctx)
+        .catch(() => [])
+        .then((hints) => {
+          const server = createMcpServer(this.uc, ctx, hints);
+          c.servers.add(server);
+          transport.onclose = () => c.servers.delete(server);
+          return server.connect(transport).then(() => {
+            for (const m of queued.splice(0)) transport.onmessage?.(m);
+          });
         })
         .catch((e) => this.log.error({ err: e, ...ctx }, 'MCP session failed'));
       this.log.info({ ...ctx, conn: transport.conn }, 'MCP session opened');
@@ -156,9 +160,9 @@ export class RelaySupervisor {
 
   async #answerCredential(transport: RelayConnectionTransport, id: string | number, ctx: AgentContext): Promise<void> {
     try {
-      const credential = await this.uc.claudeCredentialFor(ctx);
-      await transport.send({ jsonrpc: '2.0', id, result: { credential } });
-      if (credential) this.log.info({ ...ctx, kind: credential.kind }, 'Claude login handed to sandbox');
+      const { credential, model } = await this.uc.claudeLaunchFor(ctx);
+      await transport.send({ jsonrpc: '2.0', id, result: { credential, model } });
+      if (credential) this.log.info({ ...ctx, kind: credential.kind, model }, 'Claude login handed to sandbox');
     } catch (e) {
       this.log.error({ err: e, ...ctx }, 'Claude login lookup failed');
       await transport.send({ jsonrpc: '2.0', id, error: { code: -32603, message: 'The Claude login could not be read on the host' } });

@@ -32,7 +32,7 @@ const BUILTIN_TOOLS = [
   {
     name: 'run_command',
     description:
-      'Run one allowed host command by id with typed arguments. Some commands wait for the user to approve them. Returns exit code, stdout and stderr (the end, if long) and a runId for get_command_log.',
+      'Run one allowed host command by id with typed arguments. Some commands wait for the user to approve them. Returns exit code, stdout and stderr (the end, if long) and a runId for get_command_log. Background commands (e.g. flutter_run) keep running: the result says when they are ready, which keys send_command_input takes, and stop_command ends them.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -45,7 +45,7 @@ const BUILTIN_TOOLS = [
   },
   {
     name: 'get_command_log',
-    description: 'Read the full stdout or stderr of an earlier run, in pages.',
+    description: 'Read the full stdout or stderr of a run, in pages. For a background command that still runs, this is its live output (stdout and stderr together): pass the offset you got to read only what is new.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -89,6 +89,27 @@ const BUILTIN_TOOLS = [
     },
   },
   {
+    name: 'send_command_input',
+    description:
+      'Send one key to a background host command that is running (e.g. r for hot reload in flutter_run). Only the keys the command declares are accepted; run_command and list_running_commands show them. Then read the new output with get_command_log from the returned outputOffset.',
+    inputSchema: {
+      type: 'object',
+      properties: { runId: { type: 'string' }, key: { type: 'string', minLength: 1, maxLength: 1 } },
+      required: ['runId', 'key'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'stop_command',
+    description: 'Stop a background host command started from this sandbox (it is also stopped when its time is up or the sandbox stops).',
+    inputSchema: { type: 'object', properties: { runId: { type: 'string' } }, required: ['runId'], additionalProperties: false },
+  },
+  {
+    name: 'list_running_commands',
+    description: 'List the background host commands running for this sandbox, with their runId, keys and how much output they have.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'get_project_config',
     description: "Show this project's HostBridge settings: installed palettes, commands and how to propose changes.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -99,14 +120,20 @@ const CONFIG_TOOL = BUILTIN_TOOLS.filter((t) => t.name === 'get_project_config')
 /** Host commands: mounted worktrees only. */
 const COMMAND_TOOLS = BUILTIN_TOOLS.filter((t) => t.name !== 'get_project_config');
 
-/** One MCP server per connection; `ctx` comes from the channel, never from the agent. */
-export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
+const INSTRUCTIONS =
+  "HostBridge connects this sandbox to the user's Mac. Host features (git_fetch, git_push, pull requests) work with the user's credentials, which this sandbox never gets. Mounted worktrees also have approved host commands (list_commands); isolated ones do not. Never try to reach the host any other way.";
+
+/**
+ * One MCP server per connection; `ctx` comes from the channel, never from the
+ * agent. `hints`: one line per installed palette (e.g. "Flutter runs on the
+ * Mac: use flutter_test"), added to the instructions the agent reads first.
+ */
+export function createMcpServer(uc: UseCases, ctx: AgentContext, hints: readonly string[] = []): Server {
   const server = new Server(
     { name: 'hostbridge', version: `0.1.0+api${API_VERSION}` },
     {
       capabilities: { tools: { listChanged: true } },
-      instructions:
-        "HostBridge connects this sandbox to the user's Mac. Host features (git_fetch, git_push, pull requests) work with the user's credentials, which this sandbox never gets. Mounted worktrees also have approved host commands (list_commands); isolated ones do not. Never try to reach the host any other way.",
+      instructions: [INSTRUCTIONS, ...hints].join('\n'),
     },
   );
 
@@ -117,7 +144,9 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
     const perCommand = config.value.commandTools
       ? (await uc.listAgentCommands(ctx)).map((c) => ({
           name: c.id,
-          description: `${c.description} (host command, ${c.policy.decision === 'ask' ? 'asks the user first' : 'runs without asking'})`,
+          description: `${c.description} (host command, ${c.policy.decision === 'ask' ? 'asks the user first' : 'runs without asking'}${
+            c.kind === 'background' ? '; keeps running: send_command_input for keys, stop_command to end it' : ''
+          })`,
           inputSchema: c.inputSchema,
         }))
       : [];
@@ -127,7 +156,8 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
   const run = async (command: string, args: Record<string, unknown>) => {
     const r = await uc.runCommand(ctx, command, args);
     if (!r.ok) return toolError(r.error);
-    return text(r.value, r.value.exitCode !== 0);
+    // A background command that still runs has no exit code yet: not an error.
+    return text(r.value, r.value.exitCode !== null && r.value.exitCode !== 0);
   };
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -140,6 +170,7 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
             id: c.id,
             description: c.description,
             approval: c.policy.decision === 'ask' ? 'asks the user' : 'automatic',
+            ...(c.kind === 'background' ? { kind: 'background (keeps running)', keys: c.input } : {}),
             inputSchema: c.inputSchema,
           })),
         );
@@ -159,6 +190,18 @@ export function createMcpServer(uc: UseCases, ctx: AgentContext): Server {
         const r = await uc.getCommandLog(ctx, args.runId, stream, offset, limit);
         return r.ok ? text(r.value) : toolError(r.error);
       }
+      case 'send_command_input': {
+        if (typeof args.runId !== 'string' || typeof args.key !== 'string') return text('send_command_input needs "runId" and "key"', true);
+        const r = await uc.sendCommandInput(ctx, args.runId, args.key);
+        return r.ok ? text(r.value) : toolError(r.error);
+      }
+      case 'stop_command': {
+        if (typeof args.runId !== 'string') return text('stop_command needs "runId"', true);
+        const r = await uc.stopCommand(ctx, args.runId);
+        return r.ok ? text(r.value) : toolError(r.error);
+      }
+      case 'list_running_commands':
+        return text(uc.listRunningCommands(ctx));
       case 'request_command': {
         const r = await uc.requestCommand(ctx, args);
         if (!r.ok) return toolError(r.error);

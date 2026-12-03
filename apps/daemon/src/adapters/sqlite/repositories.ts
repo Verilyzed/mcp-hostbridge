@@ -1,5 +1,6 @@
 import {
   ApprovalRequest,
+  type AppSettingsRepository,
   type ApprovalRepository,
   CommandRequest,
   type CommandRequestRepository,
@@ -9,11 +10,10 @@ import {
   MarketplaceSource,
   type SourceRepository,
   Palette,
-  type PaletteRepository,
+  type PaletteStore,
   type Project,
   ProjectConfig,
   StackInfo,
-  type StoredPalette,
   type ProjectRepository,
   BaseBranch,
   ProvisionStep,
@@ -28,7 +28,7 @@ import {
 } from '@hostbridge/core';
 import { and, desc, eq, gte, inArray } from 'drizzle-orm';
 import type { Db } from './db';
-import { approvals, commandRequests, commandRuns, marketplaceSources, palettes, projects, sandboxes, worktrees } from './schema';
+import { appSettings, approvals, commandRequests, commandRuns, marketplaceSources, paletteStore, projects, sandboxes, worktrees } from './schema';
 
 type ProjectRow = typeof projects.$inferSelect;
 const emptyStack: StackInfo = { stacks: [], suggestedPalettes: [], aptPackages: [] };
@@ -136,31 +136,20 @@ export class SqliteSandboxes implements SandboxRepository {
   }
 }
 
-export class SqlitePalettes implements PaletteRepository {
+export class SqlitePaletteStore implements PaletteStore {
   constructor(private readonly db: Db) {}
-  #to(row: typeof palettes.$inferSelect): StoredPalette | null {
-    const parsed = Palette.safeParse(row.palette);
-    return parsed.success ? { palette: parsed.data, source: row.source, importedAt: row.importedAt } : null;
+  async get(sha256: string) {
+    const row = (await this.db.select().from(paletteStore).where(eq(paletteStore.sha256, sha256)))[0];
+    const parsed = row ? Palette.safeParse(row.palette) : null;
+    return parsed?.success ? parsed.data : null;
   }
-  async list() {
-    return (await this.db.select().from(palettes)).map((r) => this.#to(r)).filter((p): p is StoredPalette => p !== null);
+  async save(sha256: string, palette: Palette) {
+    await this.db.insert(paletteStore).values({ sha256, palette }).onConflictDoNothing();
   }
-  async get(id: string, version: string) {
-    const row = (await this.db.select().from(palettes).where(and(eq(palettes.id, id), eq(palettes.version, version))))[0];
-    return row ? this.#to(row) : null;
-  }
-  async save(entry: StoredPalette) {
-    const row = {
-      id: entry.palette.id,
-      version: entry.palette.version,
-      palette: entry.palette,
-      source: entry.source,
-      importedAt: entry.importedAt,
-    };
-    await this.db.insert(palettes).values(row).onConflictDoUpdate({ target: [palettes.id, palettes.version], set: row });
-  }
-  async delete(id: string, version: string) {
-    await this.db.delete(palettes).where(and(eq(palettes.id, id), eq(palettes.version, version)));
+  async retain(keep: ReadonlySet<string>) {
+    const rows = await this.db.select({ sha256: paletteStore.sha256 }).from(paletteStore);
+    const drop = rows.map((r) => r.sha256).filter((h) => !keep.has(h));
+    if (drop.length) await this.db.delete(paletteStore).where(inArray(paletteStore.sha256, drop));
   }
 }
 
@@ -248,5 +237,15 @@ export class SqliteRequests implements CommandRequestRepository {
       .from(commandRequests)
       .where(and(eq(commandRequests.worktreeId, worktreeId), gte(commandRequests.createdAt, sinceIso)));
     return rows.length;
+  }
+}
+
+export class SqliteAppSettings implements AppSettingsRepository {
+  constructor(private readonly db: Db) {}
+  async get(key: string) {
+    return (await this.db.select().from(appSettings).where(eq(appSettings.key, key)))[0]?.value;
+  }
+  async set(key: string, value: unknown) {
+    await this.db.insert(appSettings).values({ key, value }).onConflictDoUpdate({ target: appSettings.key, set: { value } });
   }
 }

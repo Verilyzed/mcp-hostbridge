@@ -2,6 +2,7 @@ import { addProject } from './add-project';
 import { agentChannelUseCases } from './agent-channel';
 import { claudeLoginUseCases } from './claude-login';
 import { commandRequestUseCases } from './command-requests';
+import { BackgroundRegistry, backgroundRunUseCases } from './background-runs';
 import { commandUseCases } from './commands';
 import { hostFeatureUseCases } from './host-features';
 import { remoteEditorUseCases } from './remote-editor';
@@ -21,6 +22,9 @@ import { verifyIsolation } from './verify-isolation';
 export function createUseCases(deps: CoreDeps) {
   // One gate for every approval: decideApproval settles host commands and feature tools alike.
   const approvals = new DecisionGate();
+  // Background commands running now; they outlive single requests.
+  const registry = new BackgroundRegistry();
+  const background = backgroundRunUseCases(deps, registry);
   return {
     addProject: addProject(deps),
     listProjects: listProjects(deps),
@@ -31,13 +35,14 @@ export function createUseCases(deps: CoreDeps) {
     recoverInterrupted: recoverInterrupted(deps),
     providerInfo: providerInfo(deps),
     pickFolder: pickFolder(deps),
-    ...commandUseCases(deps, approvals),
+    ...commandUseCases(deps, approvals, background),
+    ...background,
     ...hostFeatureUseCases(deps, approvals),
     ...remoteEditorUseCases(deps),
     ...agentChannelUseCases(deps),
     ...paletteUseCases(deps),
     ...projectConfigUseCases(deps),
-    ...worktreeUseCases(deps),
+    ...worktreeUseCases(deps, { isRunning: (id) => registry.entries.has(id), stopWorktreeCommands: background.stopWorktreeCommands }),
     ...marketplaceUseCases(deps),
     ...claudeLoginUseCases(deps),
     ...commandRequestUseCases(deps),

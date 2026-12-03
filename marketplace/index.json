@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "name": "HostBridge",
+  "palettes": [
+    {
+      "id": "android-dev",
+      "version": "1.0.0",
+      "path": "palettes/android-dev-1.0.0.json",
+      "name": "Android devices",
+      "description": "Talk to emulators and devices attached to the host with adb."
+    },
+    {
+      "id": "browser-open",
+      "version": "1.0.0",
+      "path": "palettes/browser-open-1.0.0.json",
+      "name": "Open in the host browser",
+      "description": "Open a local dev server (localhost or a sandbox's .orb.local name) in the host's default browser."
+    },
+    {
+      "id": "diagnostics",
+      "version": "1.0.0",
+      "path": "palettes/diagnostics-1.0.0.json",
+      "name": "HostBridge diagnostics",
+      "description": "Harmless commands to check that the agent can reach the host."
+    },
+    {
+      "id": "docker-compose",
+      "version": "1.1.0",
+      "path": "palettes/docker-compose-1.1.0.json",
+      "name": "Docker Compose on the host",
+      "description": "Start, stop and inspect the project's compose stack on the host."
+    },
+    {
+      "id": "flutter",
+      "version": "2.0.0",
+      "path": "palettes/flutter-2.0.0.json",
+      "name": "Flutter",
+      "description": "Test, analyze, build and run Flutter apps with the Mac's Flutter SDK, simulators, emulators and devices."
+    },
+    {
+      "id": "ios-dev",
+      "version": "1.0.0",
+      "path": "palettes/ios-dev-1.0.0.json",
+      "name": "iOS development",
+      "description": "Build and test Xcode projects on the host."
+    },
+    {
+      "id": "melos",
+      "version": "1.0.0",
+      "path": "palettes/melos-1.0.0.json",
+      "name": "Melos",
+      "description": "Work with a Dart/Flutter monorepo managed by Melos, on the Mac."
+    }
+  ]
+}

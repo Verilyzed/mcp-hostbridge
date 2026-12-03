@@ -6,23 +6,24 @@ import type { MarketplaceReader, SourceRepository } from '../ports/marketplace';
 import type { Project } from '../domain/project';
 import type { Sandbox } from '../domain/sandbox';
 import type { Worktree } from '../domain/worktree';
-import type { ConfigFileState, FolderInfo, HostFolderInspector, ProjectConfigStore } from '../ports/host-folder';
-import type { ProcessRunner, ProcessRunOptions, ProcessRunResult } from '../ports/process-runner';
+import type { ConfigFileState, FolderInfo, HostFolderInspector, ProjectConfigStore, ProjectValue, ProjectValueReader } from '../ports/host-folder';
+import type { BackgroundProcess, ProcessRunner, ProcessRunOptions, ProcessRunResult, ProcessSupervisor } from '../ports/process-runner';
 import type {
   ApprovalRepository,
   CommandRequestRepository,
   CommandRunRepository,
-  PaletteRepository,
+  AppSettingsRepository,
+  PaletteStore,
   ProjectRepository,
   SandboxRepository,
   SandboxUpdate,
-  StoredPalette,
   WorktreeRepository,
 } from '../ports/repositories';
 import type { SecretStore } from '../ports/secret-store';
 import type { FeatureHealth } from '../domain/host-feature';
 import type { GitHubRepo, NewPullRequest, PullRequest, PullRequestCheck, PullRequestPort } from '../ports/pull-requests';
-import type { BackgroundTasks, Clock, IdGenerator, TempFiles, Timers } from '../ports/system';
+import type { BackgroundTasks, Clock, ContentHasher, IdGenerator, TempFiles, Timers } from '../ports/system';
+import type { Palette, ValueProviderId } from '../domain/palette';
 
 /** In-memory fakes for every non-provider port. Used by tests and dev mode. */
 
@@ -103,11 +104,11 @@ export class FakeFolders implements HostFolderInspector {
   homeDir() {
     return this.home;
   }
-  /** Entries per folder for stack detection; paths that exist inside projects. */
+  /** Relative paths per project for stack detection (`a/b/pubspec.yaml`); paths that exist inside projects. */
   entries: Record<string, string[]> = {};
   files = new Set<string>();
-  async listEntries(path: string) {
-    return this.entries[path] ?? [];
+  async listTree(path: string, maxDepth: number) {
+    return (this.entries[path] ?? []).filter((p) => p.split('/').length <= maxDepth + 1);
   }
   async resolveInside(root: string, path: string) {
     const parts: string[] = [];
@@ -145,20 +146,101 @@ export function hashOf(text: string): string {
   return `fnv:${(h >>> 0).toString(16)}:${text.length}`;
 }
 
-export class InMemoryPalettes implements PaletteRepository {
-  readonly rows = new Map<string, StoredPalette>();
-  async list() {
-    return [...this.rows.values()].map(clone);
-  }
-  async get(id: string, version: string) {
-    const row = this.rows.get(`${id}@${version}`);
+export class InMemoryPaletteStore implements PaletteStore {
+  readonly rows = new Map<string, Palette>();
+  async get(sha256: string) {
+    const row = this.rows.get(sha256);
     return row ? clone(row) : null;
   }
-  async save(entry: StoredPalette) {
-    this.rows.set(`${entry.palette.id}@${entry.palette.version}`, clone(entry));
+  async save(sha256: string, palette: Palette) {
+    this.rows.set(sha256, clone(palette));
   }
-  async delete(id: string, version: string) {
-    this.rows.delete(`${id}@${version}`);
+  async retain(keep: ReadonlySet<string>) {
+    for (const key of [...this.rows.keys()]) if (!keep.has(key)) this.rows.delete(key);
+  }
+}
+
+export class InMemoryAppSettings implements AppSettingsRepository {
+  readonly values = new Map<string, unknown>();
+  async get(key: string) {
+    return this.values.has(key) ? clone(this.values.get(key)) : undefined;
+  }
+  async set(key: string, value: unknown) {
+    this.values.set(key, clone(value));
+  }
+}
+
+/** A background process the test drives: emit output, exit, see what was written. */
+export class FakeProcess implements BackgroundProcess {
+  readonly written: string[] = [];
+  stopped = false;
+  #output: ((text: string) => void)[] = [];
+  #exit: ((code: number | null) => void)[] = [];
+  #exited = false;
+  constructor(
+    readonly argv: readonly string[],
+    readonly opts: { cwd: string; env: Record<string, string> },
+  ) {}
+  onOutput(handler: (text: string) => void) {
+    this.#output.push(handler);
+  }
+  onExit(handler: (code: number | null) => void) {
+    this.#exit.push(handler);
+  }
+  write(text: string) {
+    if (this.#exited) return false;
+    this.written.push(text);
+    return true;
+  }
+  async stop() {
+    this.stopped = true;
+    this.exit(null);
+  }
+  emit(text: string) {
+    for (const h of this.#output) h(text);
+  }
+  exit(code: number | null) {
+    if (this.#exited) return;
+    this.#exited = true;
+    for (const h of this.#exit) h(code);
+  }
+}
+
+export class FakeSupervisor implements ProcessSupervisor {
+  readonly started: FakeProcess[] = [];
+  /** Called with each new process, e.g. to print the ready line right away. */
+  onStart: (p: FakeProcess) => void = () => {};
+  start(argv: readonly string[], opts: { cwd: string; env: Record<string, string> }) {
+    const p = new FakeProcess(argv, opts);
+    this.started.push(p);
+    void Promise.resolve().then(() => this.onStart(p));
+    return p;
+  }
+}
+
+/** Values per provider and root, set by the test; a root without an entry has none. */
+export class FakeProjectValues implements ProjectValueReader {
+  readonly values = new Map<string, ProjectValue[]>();
+  failWith: string | null = null;
+  set(provider: ValueProviderId, root: string, values: ProjectValue[]) {
+    this.values.set(`${provider}:${root}`, values);
+  }
+  async read(provider: ValueProviderId, root: string) {
+    if (this.failWith) throw new Error(this.failWith);
+    return this.values.get(`${provider}:${root}`) ?? [];
+  }
+}
+
+/** Deterministic 64-hex digest for tests (not SHA-256; distinct texts give distinct digests in practice). */
+export class FakeHasher implements ContentHasher {
+  sha256(text: string): string {
+    let out = '';
+    for (let seed = 0; seed < 8; seed++) {
+      let h = 0x811c9dc5 ^ seed;
+      for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+      out += (h >>> 0).toString(16).padStart(8, '0');
+    }
+    return out;
   }
 }
 
@@ -195,17 +277,18 @@ export class InMemoryApprovals implements ApprovalRepository {
 
 /** Timers that only fire when a test calls `fire()`. */
 export class ManualTimers implements Timers {
-  readonly pending = new Map<number, () => void>();
+  readonly pending = new Map<number, { ms: number; fn: () => void }>();
   #n = 0;
-  after(_ms: number, fn: () => void) {
+  after(ms: number, fn: () => void) {
     const id = ++this.#n;
-    this.pending.set(id, fn);
+    this.pending.set(id, { ms, fn });
     return () => void this.pending.delete(id);
   }
-  fire() {
-    const fns = [...this.pending.values()];
-    this.pending.clear();
-    for (const fn of fns) fn();
+  /** Fires every pending timer, or only those set for exactly `ms`. */
+  fire(ms?: number) {
+    const due = [...this.pending].filter(([, t]) => ms === undefined || t.ms === ms);
+    for (const [id] of due) this.pending.delete(id);
+    for (const [, t] of due) t.fn();
   }
 }
 

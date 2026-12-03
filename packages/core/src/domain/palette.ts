@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { FEATURE_TOOL_NAMES } from './host-feature';
 
-export const PALETTE_SCHEMA_VERSION = 1;
+export const PALETTE_SCHEMA_VERSION = 2;
 export const PALETTE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const COMMAND_ID = /^[a-z][a-z0-9_]{0,63}$/;
 export const PARAM_NAME = /^[a-z][a-z0-9_]{0,31}$/;
@@ -15,19 +15,26 @@ export const RESERVED_TOOL_NAMES = [
   'get_command_log',
   'get_project_config',
   'request_command',
+  'send_command_input',
+  'stop_command',
+  'list_running_commands',
   ...FEATURE_TOOL_NAMES,
 ] as const;
-
-/** Palettes a host feature replaced; still installed ones are ignored with this note. */
-export const RETIRED_PALETTES: Readonly<Record<string, string>> = {
-  'git-host': 'the Git host feature replaces it (git_fetch and git_push, in both modes)',
-};
 
 export const Approval = z.enum(['auto', 'ask', 'deny']);
 export type Approval = z.infer<typeof Approval>;
 
 export const ParamValue = z.union([z.string().max(4096), z.number().int(), z.boolean()]);
 export type ParamValue = z.infer<typeof ParamValue>;
+
+/**
+ * Where a string param's allowed values come from, read from the worktree when
+ * the agent lists or runs the command. A fixed list in HostBridge: a palette
+ * can name one, never define one.
+ */
+export const VALUE_PROVIDERS = ['melos-scripts', 'npm-scripts'] as const;
+export const ValueProviderId = z.enum(VALUE_PROVIDERS);
+export type ValueProviderId = z.infer<typeof ValueProviderId>;
 
 export const ParamSpec = z
   .object({
@@ -40,14 +47,28 @@ export const ParamSpec = z
     default: ParamValue.optional(),
     /** Explicit opt-out from constraining a string; highlighted on import. */
     unconstrained: z.boolean().optional(),
+    /** Allowed values read from the project (see VALUE_PROVIDERS). */
+    valuesFrom: ValueProviderId.optional(),
+    /** May be left out: every exec element using it is then left out too (e.g. `--name={{name}}`). */
+    optional: z.boolean().optional(),
+    /** Boolean only, alone in its element: true puts this flag there, false leaves the element out. */
+    flag: z.string().regex(/^--?[A-Za-z0-9][A-Za-z0-9-]*$/, 'a flag like --coverage').optional(),
   })
   .strict();
 export type ParamSpec = z.infer<typeof ParamSpec>;
+
+/** `run` ends with its result; `background` keeps running (flutter run, watchers) until stopped. */
+export const CommandKind = z.enum(['run', 'background']);
+export type CommandKind = z.infer<typeof CommandKind>;
+
+/** Keys a background command may receive: one letter, digit or `?` each. */
+export const INPUT_KEY = /^[A-Za-z0-9?]$/;
 
 export const CommandSpec = z
   .object({
     id: z.string().regex(COMMAND_ID, 'lowercase letters, digits and _; must start with a letter'),
     description: z.string().min(1).max(500),
+    kind: CommandKind.default('run'),
     /** argv template; `{{param}}` is replaced inside a single element only. */
     exec: z.array(z.string().min(1).max(4096)).min(1).max(100),
     params: z.record(z.string(), ParamSpec).default({}),
@@ -55,8 +76,15 @@ export const CommandSpec = z
     cwd: z.string().max(1024).optional(),
     /** Host environment variables passed through, on top of PATH, HOME, USER, LANG, TMPDIR. */
     env: z.array(z.string().regex(/^[A-Z_][A-Z0-9_]*$/)).max(50).default([]),
+    /** `run`: the run's limit. `background`: how long start waits for `ready`. */
     timeoutSec: z.number().int().min(1).max(7200).default(300),
     approval: Approval.default('ask'),
+    /** Background: a regex on the output that means "started" (start returns then). */
+    ready: z.string().min(1).max(200).optional(),
+    /** Background: keys the agent may send, with what each does (e.g. r: hot reload). */
+    input: z.record(z.string(), z.string().min(1).max(100)).optional(),
+    /** Background: stopped after this long. Default 8 h. */
+    maxDurationSec: z.number().int().min(60).max(86_400).optional(),
   })
   .strict();
 export type CommandSpec = z.infer<typeof CommandSpec>;
@@ -68,6 +96,8 @@ export const Palette = z
     name: z.string().min(1).max(100),
     version: z.string().regex(SEMVER, 'must be semver, e.g. 1.2.0'),
     description: z.string().max(1000).default(''),
+    /** One sentence for the agent, added to the MCP instructions while the palette is installed. */
+    agentHint: z.string().max(300).optional(),
     requires: z
       .object({
         os: z.array(z.enum(['darwin', 'linux', 'win32'])).optional(),
@@ -103,16 +133,12 @@ export function compilePattern(pattern: string): RegExp {
 export function parsePalette(raw: unknown): { ok: true; palette: Palette } | { ok: false; issues: PaletteIssue[] } {
   if (raw && typeof raw === 'object' && 'schemaVersion' in raw) {
     const v = (raw as { schemaVersion: unknown }).schemaVersion;
-    if (typeof v === 'number' && v > PALETTE_SCHEMA_VERSION) {
-      return {
-        ok: false,
-        issues: [
-          {
-            path: 'schemaVersion',
-            message: `Palette format ${v} is newer than this HostBridge supports (${PALETTE_SCHEMA_VERSION}); update HostBridge`,
-          },
-        ],
-      };
+    if (typeof v === 'number' && v !== PALETTE_SCHEMA_VERSION) {
+      const message =
+        v > PALETTE_SCHEMA_VERSION
+          ? `Palette format ${v} is newer than this HostBridge supports (${PALETTE_SCHEMA_VERSION}); update HostBridge`
+          : `Palette format ${v} is from an older HostBridge; this one reads format ${PALETTE_SCHEMA_VERSION} (set "schemaVersion": ${PALETTE_SCHEMA_VERSION} and check the file)`;
+      return { ok: false, issues: [{ path: 'schemaVersion', message }] };
     }
   }
   const parsed = Palette.safeParse(raw);
@@ -142,6 +168,12 @@ export function parsePalette(raw: unknown): { ok: true; palette: Palette } | { o
     }
     const used = new Set<string>();
     cmd.exec.forEach((el, ei) => {
+      for (const name of placeholders(el)) {
+        const flag = cmd.params[name]?.flag;
+        if (flag && el.trim() !== `{{${name}}}`) {
+          issues.push({ path: at(`exec.${ei}`), message: `{{${name}}} is a flag: it must be a whole exec element` });
+        }
+      }
       if (/\{\{|\}\}/.test(el.replace(PLACEHOLDER, ''))) {
         issues.push({ path: at(`exec.${ei}`), message: 'Unbalanced {{ }}' });
       }
@@ -150,6 +182,21 @@ export function parsePalette(raw: unknown): { ok: true; palette: Palette } | { o
         if (!(name in cmd.params)) issues.push({ path: at(`exec.${ei}`), message: `Unknown placeholder {{${name}}}` });
       }
     });
+    if (cmd.kind === 'run') {
+      for (const field of ['ready', 'input', 'maxDurationSec'] as const) {
+        if (cmd[field] !== undefined) issues.push({ path: at(field), message: `${field} only applies to background commands` });
+      }
+    }
+    for (const key of Object.keys(cmd.input ?? {})) {
+      if (!INPUT_KEY.test(key)) issues.push({ path: at(`input.${key}`), message: 'An input key is one letter, digit or ?' });
+    }
+    if (cmd.ready !== undefined) {
+      try {
+        new RegExp(cmd.ready, 'u');
+      } catch {
+        issues.push({ path: at('ready'), message: 'ready is not a valid regular expression' });
+      }
+    }
     if (cmd.cwd !== undefined && !isSafeRelative(cmd.cwd)) {
       issues.push({ path: at('cwd'), message: 'cwd must be a relative path inside the project, without ..' });
     }
@@ -176,12 +223,16 @@ export function parseCommandSpec(raw: unknown): { ok: true; spec: CommandSpec } 
 
 function paramSpecIssues(spec: ParamSpec): string[] {
   const issues: string[] = [];
-  if (spec.type === 'string' && !spec.enum && !spec.pattern && !spec.unconstrained) {
-    issues.push('A string param needs enum, pattern, or "unconstrained": true');
+  if (spec.type === 'string' && !spec.enum && !spec.pattern && !spec.valuesFrom && !spec.unconstrained) {
+    issues.push('A string param needs enum, pattern, valuesFrom, or "unconstrained": true');
   }
-  if (spec.type !== 'string' && (spec.enum || spec.pattern || spec.unconstrained)) {
-    issues.push('enum, pattern and unconstrained only apply to string params');
+  if (spec.type !== 'string' && (spec.enum || spec.pattern || spec.unconstrained || spec.valuesFrom)) {
+    issues.push('enum, pattern, valuesFrom and unconstrained only apply to string params');
   }
+  if (spec.valuesFrom && spec.enum) issues.push('valuesFrom and enum cannot be combined');
+  if (spec.flag && spec.type !== 'boolean') issues.push('flag only applies to boolean params');
+  if (spec.optional && spec.default !== undefined) issues.push('an optional param has no default (it is left out when not given)');
+  if (spec.optional && spec.flag) issues.push('a flag is already optional (false leaves it out)');
   if (spec.type !== 'integer' && (spec.minimum !== undefined || spec.maximum !== undefined)) {
     issues.push('minimum and maximum only apply to integer params');
   }
@@ -227,9 +278,15 @@ export function isSafeRelative(path: string): boolean {
   return !path.split('/').some((seg) => seg === '..');
 }
 
-/** Replaces `{{name}}` in each element; one placeholder never becomes several arguments. */
-export function expandExec(exec: readonly string[], values: Record<string, string>): string[] {
-  return exec.map((el) => el.replace(PLACEHOLDER, (_, name: string) => values[name.trim()] ?? ''));
+/**
+ * Replaces `{{name}}` in each element; one placeholder never becomes several
+ * arguments. An element naming a param without a value (an optional one left
+ * out, a flag that is false) is left out as a whole.
+ */
+export function expandExec(exec: readonly string[], values: Readonly<Record<string, string>>): string[] {
+  return exec
+    .filter((el) => placeholders(el).every((name) => values[name] !== undefined))
+    .map((el) => el.replace(PLACEHOLDER, (_, name: string) => values[name.trim()] ?? ''));
 }
 
 export interface CommandChange {
@@ -245,6 +302,9 @@ export interface PaletteDiff {
   changed: CommandChange[];
   unchanged: string[];
 }
+
+/** Fields whose change must be approved again: what runs, with what, and how it may be driven. */
+const REAPPROVE: readonly (keyof CommandSpec)[] = ['exec', 'approval', 'params', 'env', 'kind', 'input'];
 
 export function diffPalettes(before: Palette | null, after: Palette): PaletteDiff {
   const old = new Map((before?.commands ?? []).map((c) => [c.id, c]));
@@ -264,7 +324,7 @@ export function diffPalettes(before: Palette | null, after: Palette): PaletteDif
       diff.changed.push({
         id: cmd.id,
         fields,
-        needsReapproval: fields.some((f) => f === 'exec' || f === 'approval' || f === 'params' || f === 'env'),
+        needsReapproval: fields.some((f) => REAPPROVE.includes(f)),
       });
   }
   diff.removed = [...old.keys()];

@@ -41,9 +41,6 @@ importers:
       '@hostbridge/guest':
         specifier: workspace:*
         version: link:../../packages/guest
-      '@hostbridge/palettes':
-        specifier: workspace:*
-        version: link:../../packages/palettes
       '@hostbridge/provider-fake':
         specifier: workspace:*
         version: link:../../packages/providers/fake
@@ -127,12 +124,6 @@ importers:
         version: link:../providers/fake
 
   packages/guest: {}
-
-  packages/palettes:
-    devDependencies:
-      '@hostbridge/core':
-        specifier: workspace:*
-        version: link:../core
 
   packages/providers/contract:
     dependencies:

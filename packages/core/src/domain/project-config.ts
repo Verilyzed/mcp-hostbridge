@@ -5,8 +5,23 @@ import { Approval, COMMAND_ID, CommandSpec, PALETTE_ID, ParamValue } from './pal
 export const PROJECT_COMMANDS = 'project';
 
 export const PROJECT_CONFIG_FILE = '.hostbridge/project.json';
+export const PROJECT_CONFIG_VERSION = 2;
 
-export const PaletteRef = z.object({ id: z.string().regex(PALETTE_ID), version: z.string().min(1).max(50) }).strict();
+/** Where an installed palette came from: a marketplace source's id, or `file` for a single imported file. */
+export const FILE_SOURCE = 'file';
+
+/**
+ * An installed palette, pinned by content: the same id and version from the
+ * same source must hash the same, or it is refused.
+ */
+export const PaletteRef = z
+  .object({
+    id: z.string().regex(PALETTE_ID),
+    version: z.string().min(1).max(50),
+    source: z.string().min(1).max(64),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/, 'sha256 of the palette content'),
+  })
+  .strict();
 export type PaletteRef = z.infer<typeof PaletteRef>;
 
 export const CommandOverride = z
@@ -25,7 +40,9 @@ export type CommandOverride = z.infer<typeof CommandOverride>;
  */
 export const ProjectConfig = z
   .object({
-    schemaVersion: z.literal(1).default(1),
+    schemaVersion: z.literal(PROJECT_CONFIG_VERSION, {
+      error: `written for another HostBridge version (needs schemaVersion ${PROJECT_CONFIG_VERSION}): remove the file's palettes and install them again`,
+    }).default(PROJECT_CONFIG_VERSION),
     palettes: z.array(PaletteRef).max(50).default([]),
     overrides: z
       .record(z.string().regex(COMMAND_ID), CommandOverride)
@@ -34,11 +51,11 @@ export const ProjectConfig = z
     commands: z.array(CommandSpec).max(100).default([]),
     mcp: z
       .object({
-        /** Also expose each enabled command as its own MCP tool. */
-        commandTools: z.boolean().default(false),
+        /** Also expose each enabled command as its own MCP tool (default: yes, so the agent sees them). */
+        commandTools: z.boolean().default(true),
       })
       .strict()
-      .default({ commandTools: false }),
+      .default({ commandTools: true }),
   })
   .strict();
 export type ProjectConfig = z.infer<typeof ProjectConfig>;

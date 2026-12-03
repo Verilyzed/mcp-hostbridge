@@ -10,7 +10,11 @@ import {
   FakeFolders,
   FixedClock,
   InMemoryApprovals,
-  InMemoryPalettes,
+  InMemoryPaletteStore,
+  FakeHasher,
+  InMemoryAppSettings,
+  FakeSupervisor,
+  FakeProjectValues,
   InMemoryProjects,
   InMemoryRuns,
   InMemoryRequests,
@@ -40,11 +44,14 @@ export function harness(
   const secrets = new InMemorySecrets();
   const tempFiles = new FakeTempFiles();
   const pullRequests = new FakePullRequests();
+  const projectValues = new FakeProjectValues();
+  const supervisor = new FakeSupervisor();
   const deps: CoreDeps = {
     projects: new InMemoryProjects(),
     worktrees: new InMemoryWorktrees(),
     sandboxes: new InMemorySandboxes(),
-    palettes: new InMemoryPalettes(),
+    palettes: new InMemoryPaletteStore(),
+    projectValues,
     runs: new InMemoryRuns(),
     approvals: new InMemoryApprovals(),
     requests: new InMemoryRequests(),
@@ -52,14 +59,17 @@ export function harness(
     folders,
     configStore,
     runner,
+    supervisor,
     timers,
     git,
     sources: new InMemorySources(),
     marketplace,
     secrets,
+    appSettings: new InMemoryAppSettings(),
     terminal: { attachArgv: (ref, cwd, cmd, user) => ['attach', ref.name, cwd, user ?? '-', ...cmd] },
     events,
     clock: new FixedClock(),
+    hash: new FakeHasher(),
     ids: new SequentialIds(),
     tasks,
     tempFiles,
@@ -74,5 +84,5 @@ export function harness(
       host: { os: 'darwin', path: '/usr/bin:/bin', env: { HOME: '/Users/dev', SECRET_TOKEN: 'x', DOCKER_HOST: 'unix:///d' } },
     },
   };
-  return { deps, pullRequests, tempFiles, secrets, provider, tasks, folders, configStore, runner, timers, git, marketplace, events: seen, uc: createUseCases(deps) };
+  return { deps, supervisor, projectValues, pullRequests, tempFiles, secrets, provider, tasks, folders, configStore, runner, timers, git, marketplace, events: seen, uc: createUseCases(deps) };
 }

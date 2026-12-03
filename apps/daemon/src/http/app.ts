@@ -130,13 +130,40 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.revertDiskConfig(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
-  app.post<P>('/api/projects/:id/palettes', async (req, reply) => {
-    const b = (req.body ?? {}) as { id?: unknown; version?: unknown };
-    if (typeof b.id !== 'string' || typeof b.version !== 'string') {
-      return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
+  // --- Palettes in a project (from a marketplace source, or one file) ------
+  /** `{ sourceId, id, version }` for a marketplace palette, else a file: `{ palette }` or `{ url }`. */
+  type PaletteChoice =
+    | { kind: 'source'; sourceId: string; id: string; version: string }
+    | { kind: 'file'; raw: unknown }
+    | { kind: 'error'; error: string };
+  const paletteChoice = async (body: unknown): Promise<PaletteChoice> => {
+    const { sourceId, id, version } = (body ?? {}) as { sourceId?: unknown; id?: unknown; version?: unknown };
+    if (typeof sourceId === 'string') {
+      if (typeof id !== 'string' || typeof version !== 'string') return { kind: 'error', error: '"id" and "version" are required with "sourceId"' };
+      return { kind: 'source', sourceId, id, version };
     }
-    const r = await uc.installPalette(req.params.id, { id: b.id, version: b.version });
+    const input = await loadPaletteInput(body);
+    return 'error' in input ? { kind: 'error', error: input.error } : { kind: 'file', raw: input.raw };
+  };
+  app.get<P>('/api/projects/:id/palettes', async (req, reply) => {
+    const r = await uc.installedPalettes(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<P>('/api/projects/:id/catalog', async (req, reply) => {
+    const r = await uc.browseCatalog(req.params.id);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/palettes/preview', async (req, reply) => {
+    const c = await paletteChoice(req.body);
+    if (c.kind === 'error') return sendProblem(reply, 400, 'InvalidArguments', c.error);
+    const r = c.kind === 'source' ? await uc.previewFromSource(req.params.id, c.sourceId, c.id, c.version) : await uc.previewPaletteFile(req.params.id, c.raw);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<P>('/api/projects/:id/palettes', async (req, reply) => {
+    const c = await paletteChoice(req.body);
+    if (c.kind === 'error') return sendProblem(reply, 400, 'InvalidArguments', c.error);
+    const r = c.kind === 'source' ? await uc.installFromSource(req.params.id, c.sourceId, c.id, c.version) : await uc.installPaletteFile(req.params.id, c.raw);
+    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
   });
   app.delete<{ Params: { id: string; paletteId: string } }>('/api/projects/:id/palettes/:paletteId', async (req, reply) => {
     const r = await uc.uninstallPalette(req.params.id, req.params.paletteId);
@@ -156,32 +183,6 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.exportProjectCommands(req.params.id);
     if (!r.ok) return sendDomainError(reply, r.error);
     return reply.header('content-disposition', `attachment; filename="${r.value.id}.hbpalette.json"`).send(r.value);
-  });
-
-  // --- Palette library -----------------------------------------------------
-  app.get('/api/palettes', async () => uc.listPalettes());
-  app.post('/api/palettes/preview', async (req, reply) => {
-    const input = await loadPaletteInput(req.body);
-    if ('error' in input) return sendProblem(reply, 400, 'InvalidArguments', input.error);
-    const r = await uc.previewPalette(input.raw);
-    return r.ok ? r.value : sendDomainError(reply, r.error);
-  });
-  app.post('/api/palettes/import', async (req, reply) => {
-    const input = await loadPaletteInput(req.body);
-    if ('error' in input) return sendProblem(reply, 400, 'InvalidArguments', input.error);
-    const r = await uc.importPalette(input.raw, input.source);
-    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
-  });
-  app.get<{ Params: { id: string; version: string } }>('/api/palettes/:id/:version', async (req, reply) => {
-    const r = await uc.getPalette(req.params.id, req.params.version);
-    if (!r.ok) return sendDomainError(reply, r.error);
-    return reply
-      .header('content-disposition', `attachment; filename="${r.value.palette.id}-${r.value.palette.version}.hbpalette.json"`)
-      .send(r.value.palette);
-  });
-  app.delete<{ Params: { id: string; version: string } }>('/api/palettes/:id/:version', async (req, reply) => {
-    const r = await uc.removePalette(req.params.id, req.params.version);
-    return r.ok ? reply.code(204).send() : sendDomainError(reply, r.error);
   });
 
   // --- Worktrees -------------------------------------------------------------
@@ -259,6 +260,33 @@ export async function buildApp(opts: AppOptions) {
   });
   app.get('/api/reconcile', async () => uc.reconcile());
 
+  // --- Host commands the user runs, and background commands ----------------
+  app.post<{ Params: { id: string; commandId: string } }>('/api/worktrees/:id/commands/:commandId', async (req, reply) => {
+    const args = (req.body as { args?: unknown } | undefined)?.args ?? {};
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) return sendProblem(reply, 400, 'InvalidArguments', '"args" must be an object');
+    const r = await uc.runCommandAsUser(req.params.id, req.params.commandId, args as Record<string, unknown>);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.get<P>('/api/projects/:id/running', async (req) => uc.listProjectRunningCommands(req.params.id));
+  type R = { Params: { runId: string } };
+  app.get<R & { Querystring: { offset?: string; limit?: string } }>('/api/runs/:runId/output', async (req, reply) => {
+    const offset = Number(req.query.offset ?? 0);
+    const limit = Number(req.query.limit ?? 50_000);
+    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1) return sendProblem(reply, 400, 'InvalidArguments', 'offset and limit must be positive integers');
+    const r = await uc.runOutput(req.params.runId, offset, limit);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<R>('/api/runs/:runId/input', async (req, reply) => {
+    const key = (req.body as { key?: unknown } | undefined)?.key;
+    if (typeof key !== 'string') return sendProblem(reply, 400, 'InvalidArguments', '"key" is required');
+    const r = await uc.sendCommandInput(null, req.params.runId, key);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+  app.post<R>('/api/runs/:runId/stop', async (req, reply) => {
+    const r = await uc.stopCommand(null, req.params.runId);
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
+
   // --- Marketplace ---------------------------------------------------------
   type S = { Params: { id: string } };
   app.get('/api/marketplace/sources', async () => uc.listSources());
@@ -274,25 +302,11 @@ export async function buildApp(opts: AppOptions) {
     const r = await uc.refreshSource(req.params.id);
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
-  app.get<S>('/api/marketplace/sources/:id/entries', async (req, reply) => {
-    const r = await uc.browseSource(req.params.id);
+  app.put<S>('/api/marketplace/sources/:id/enabled', async (req, reply) => {
+    const enabled = (req.body as { enabled?: unknown } | undefined)?.enabled;
+    if (typeof enabled !== 'boolean') return sendProblem(reply, 400, 'InvalidArguments', '"enabled" must be a boolean');
+    const r = await uc.setSourceEnabled(req.params.id, enabled);
     return r.ok ? r.value : sendDomainError(reply, r.error);
-  });
-  const entryRef = (body: unknown) => {
-    const b = (body ?? {}) as { id?: unknown; version?: unknown };
-    return typeof b.id === 'string' && typeof b.version === 'string' ? { id: b.id, version: b.version } : null;
-  };
-  app.post<S>('/api/marketplace/sources/:id/preview', async (req, reply) => {
-    const ref = entryRef(req.body);
-    if (!ref) return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
-    const r = await uc.previewFromSource(req.params.id, ref.id, ref.version);
-    return r.ok ? r.value : sendDomainError(reply, r.error);
-  });
-  app.post<S>('/api/marketplace/sources/:id/import', async (req, reply) => {
-    const ref = entryRef(req.body);
-    if (!ref) return sendProblem(reply, 400, 'InvalidArguments', '"id" and "version" are required');
-    const r = await uc.importFromSource(req.params.id, ref.id, ref.version);
-    return r.ok ? reply.code(201).send(r.value) : sendDomainError(reply, r.error);
   });
   app.get<S>('/api/projects/:id/updates', async (req, reply) => {
     const r = await uc.paletteUpdates(req.params.id);
@@ -302,6 +316,11 @@ export async function buildApp(opts: AppOptions) {
   app.post('/api/host/pick-folder', async () => ({ path: await uc.pickFolder() }));
 
   // --- Claude login (shared by every sandbox; the secret never comes back) ---
+  app.get('/api/settings/claude', async () => uc.getClaudeSettings());
+  app.put('/api/settings/claude', async (req, reply) => {
+    const r = await uc.setClaudeSettings(req.body ?? {});
+    return r.ok ? r.value : sendDomainError(reply, r.error);
+  });
   app.get('/api/settings/claude-login', async () => uc.getClaudeLogin());
   app.put('/api/settings/claude-login', async (req, reply) => {
     const r = await uc.setClaudeLogin(req.body ?? {});

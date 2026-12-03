@@ -38,3 +38,23 @@ export function guessClaudeLoginKind(secret: string): ClaudeLoginKind | null {
   if (secret.startsWith('sk-ant-api')) return 'apiKey';
   return null;
 }
+
+/**
+ * A Claude Code model name or alias (`opus`, `sonnet`, `haiku`, `opusplan`,
+ * `sonnet[1m]`, or a full id). Safe characters only: it ends up in an
+ * environment variable in the sandbox.
+ */
+export const ClaudeModel = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/, 'A model alias like opus or sonnet, or a full model id');
+
+/** How `claude` starts in sandboxes. `model: null`: Claude Code's own default. */
+export const ClaudeSettings = z.object({ model: ClaudeModel.nullable().default(null) }).strict();
+export type ClaudeSettings = z.infer<typeof ClaudeSettings>;
+
+/** What a sandbox's `claude` launcher gets over its relay channel. */
+export interface ClaudeLaunch {
+  credential: ClaudeCredential | null;
+  model: string | null;
+}

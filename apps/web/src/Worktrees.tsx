@@ -11,6 +11,7 @@ import {
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
+import { RunningCommands } from './RunningCommands';
 import { GitPanel } from './GitPanel';
 import { MODES, ModeBadge, ModeIcon } from './modes';
 import { useStored } from './storage';
@@ -494,6 +495,7 @@ function WorktreeCard({
     onSettled: refresh,
   });
   const stop = useMutation({ mutationFn: () => api.stopSandbox(w.id), onSettled: refresh });
+  const [confirmingStop, setConfirmingStop] = useState(false);
   const ref = useRef<HTMLElement>(null);
   const [copied, copy] = useCopy();
   useEffect(() => {
@@ -539,7 +541,8 @@ function WorktreeCard({
           )}
         </span>
         <span className="row quick">
-          {w.hostPath ? (
+          {/* While "Stop the sandbox?" asks, the row shows only that question. */}
+          {!confirmingStop && (w.hostPath ? (
             <a className="button secondary small" href={vscodeLink(w.hostPath)} onClick={onUse}>
               VS Code
             </a>
@@ -555,8 +558,8 @@ function WorktreeCard({
                 {openRemote.isPending ? 'Opening…' : 'VS Code'}
               </button>
             )
-          )}
-          {ready && claude && (
+          ))}
+          {!confirmingStop && ready && claude && (
             <button
               type="button"
               className="secondary small"
@@ -571,12 +574,21 @@ function WorktreeCard({
           )}
           {ready &&
             (facts.running ? (
-              <ConfirmButton label="Stop" confirm="Stop the sandbox? Claude sessions in it end." tone="secondary" small disabled={stop.isPending} onConfirm={() => stop.mutate()} />
+              <ConfirmButton
+                label="Stop"
+                confirm="Stop the sandbox? Claude sessions in it end."
+                tone="secondary"
+                small
+                disabled={stop.isPending}
+                onAsking={setConfirmingStop}
+                onConfirm={() => stop.mutate()}
+              />
             ) : (
               <button type="button" className="secondary small" disabled={start.isPending} onClick={() => start.mutate()}>
                 {start.isPending ? 'Starting…' : 'Start'}
               </button>
             ))}
+          {!confirmingStop && (
           <details className="menu">
             <summary className="button ghost small" aria-label={`More actions for ${w.branch ?? 'main folder'}`}>
               ⋯
@@ -600,6 +612,7 @@ function WorktreeCard({
               )}
             </div>
           </details>
+          )}
         </span>
       </div>
       <ErrorText error={start.error ?? stop.error ?? openRemote.error} />
@@ -694,6 +707,7 @@ function WorktreeBody({ worktree: w, channel, running }: { worktree: WorktreeVie
         )}
       </dl>
 
+      {w.mode === 'mounted' && w.state === 'ready' && <RunningCommands projectId={w.projectId} worktreeId={w.id} />}
       {w.branch && w.state === 'ready' && <GitPanel worktree={w} running={running} />}
 
       {report && (

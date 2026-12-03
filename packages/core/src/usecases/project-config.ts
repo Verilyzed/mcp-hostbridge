@@ -1,5 +1,5 @@
 import { errors, type DomainError } from '../domain/errors';
-import { type CommandSpec, diffPalettes, type PaletteDiff } from '../domain/palette';
+import type { CommandSpec } from '../domain/palette';
 import type { Project } from '../domain/project';
 import {
   type CommandOverride,
@@ -11,6 +11,7 @@ import {
 import { err, ok, type Result } from '../domain/result';
 import type { ConfigFileState } from '../ports/host-folder';
 import type { CoreDeps } from './deps';
+import { loadInstalled } from './palette-sources';
 
 export type ConfigDrift = 'none' | 'changed' | 'deleted' | 'unsafe';
 
@@ -28,12 +29,17 @@ export interface ConfigReview {
   proposedText: string | null;
   proposedHash: string | null;
   issues: { path: string; message: string }[];
-  /** Palette changes the proposal would make. */
-  paletteChanges: { added: PaletteRef[]; removed: PaletteRef[]; missingFromLibrary: PaletteRef[] };
+  /** Palette changes the proposal would make; `unavailable`: added ones that cannot be loaded, with why. */
+  paletteChanges: { added: PaletteRef[]; removed: PaletteRef[]; unavailable: { ref: PaletteRef; reason: string }[] };
   unsafeReason: string | null;
 }
 
-export function projectConfigUseCases(deps: CoreDeps) {
+/**
+ * Writes `.hostbridge/project.json` and the accepted copy together. Every change
+ * HostBridge makes goes through `update`, which is refused while the file on
+ * disk has unreviewed changes.
+ */
+export function configWriter(deps: CoreDeps) {
   const now = () => deps.clock.now().toISOString();
 
   async function save(project: Project, config: ProjectConfig): Promise<Project> {
@@ -44,10 +50,9 @@ export function projectConfigUseCases(deps: CoreDeps) {
     return next;
   }
 
-  /** Every change made through HostBridge; refused while the file on disk has unreviewed changes. */
   async function update(
     projectId: string,
-    change: (config: ProjectConfig) => Promise<Result<ProjectConfig, DomainError>> | Result<ProjectConfig, DomainError>,
+    change: (config: ProjectConfig, project: Project) => Promise<Result<ProjectConfig, DomainError>> | Result<ProjectConfig, DomainError>,
   ): Promise<Result<Project, DomainError>> {
     const project = await deps.projects.get(projectId);
     if (!project) return err(errors.projectNotFound(projectId));
@@ -55,7 +60,7 @@ export function projectConfigUseCases(deps: CoreDeps) {
     const drift = driftOf(project, disk);
     if (drift === 'unsafe' && disk.state === 'unsafe') return err(errors.configUnsafe(disk.reason));
     if (drift !== 'none') return err(errors.configChanged());
-    const next = await change(structuredCopy(project.config));
+    const next = await change(structuredCopy(project.config), project);
     if (!next.ok) return next;
     const parsed = ProjectConfig.safeParse(next.value);
     if (!parsed.success) {
@@ -63,6 +68,13 @@ export function projectConfigUseCases(deps: CoreDeps) {
     }
     return ok(await save(project, parsed.data));
   }
+
+  return { save, update };
+}
+
+export function projectConfigUseCases(deps: CoreDeps) {
+  const now = () => deps.clock.now().toISOString();
+  const { save, update } = configWriter(deps);
 
   return {
     async reviewConfig(projectId: string): Promise<Result<ConfigReview, DomainError>> {
@@ -81,12 +93,14 @@ export function projectConfigUseCases(deps: CoreDeps) {
           issues = [{ path: '', message: `Not valid JSON: ${(e as Error).message}` }];
         }
       } else if (disk.state === 'missing') proposed = emptyProjectConfig();
-      const key = (r: PaletteRef) => `${r.id}@${r.version}`;
+      const key = (r: PaletteRef) => `${r.id}@${r.version}#${r.sha256}`;
       const before = new Set(project.config.palettes.map(key));
       const after = new Set((proposed?.palettes ?? []).map(key));
-      const missingFromLibrary: PaletteRef[] = [];
-      for (const r of proposed?.palettes ?? []) {
-        if (!(await deps.palettes.get(r.id, r.version))) missingFromLibrary.push(r);
+      const unavailable: { ref: PaletteRef; reason: string }[] = [];
+      for (const ref of proposed?.palettes ?? []) {
+        if (before.has(key(ref))) continue;
+        const loaded = await loadInstalled(deps, ref);
+        if (!loaded.ok) unavailable.push({ ref, reason: loaded.error });
       }
       return ok({
         drift,
@@ -98,7 +112,7 @@ export function projectConfigUseCases(deps: CoreDeps) {
         paletteChanges: {
           added: (proposed?.palettes ?? []).filter((r) => !before.has(key(r))),
           removed: project.config.palettes.filter((r) => !after.has(key(r))),
-          missingFromLibrary,
+          unavailable,
         },
         unsafeReason: disk.state === 'unsafe' ? disk.reason : null,
       });
@@ -142,35 +156,6 @@ export function projectConfigUseCases(deps: CoreDeps) {
       const disk = await deps.configStore.read(project.hostPath);
       if (disk.state === 'unsafe') return err(errors.configUnsafe(disk.reason));
       return ok(await save(project, project.config));
-    },
-
-    /** Installs (or switches to) a palette version. Returns what changes compared with the installed version. */
-    async installPalette(projectId: string, ref: PaletteRef): Promise<Result<{ project: Project; diff: PaletteDiff }, DomainError>> {
-      const stored = await deps.palettes.get(ref.id, ref.version);
-      if (!stored) return err(errors.paletteNotFound(ref.id, ref.version));
-      let diff: PaletteDiff = diffPalettes(null, stored.palette);
-      const r = await update(projectId, async (config) => {
-        const previous = config.palettes.find((p) => p.id === ref.id);
-        if (previous) {
-          const prev = await deps.palettes.get(previous.id, previous.version);
-          diff = diffPalettes(prev?.palette ?? null, stored.palette);
-        }
-        config.palettes = [...config.palettes.filter((p) => p.id !== ref.id), { id: ref.id, version: ref.version }];
-        return ok(config);
-      });
-      return r.ok ? ok({ project: r.value, diff }) : r;
-    },
-
-    uninstallPalette(projectId: string, paletteId: string) {
-      return update(projectId, async (config) => {
-        const stored = config.palettes.find((p) => p.id === paletteId);
-        config.palettes = config.palettes.filter((p) => p.id !== paletteId);
-        if (stored) {
-          const palette = await deps.palettes.get(stored.id, stored.version);
-          for (const cmd of palette?.palette.commands ?? []) delete config.overrides[cmd.id];
-        }
-        return ok(config);
-      });
     },
 
     setCommandOverride(projectId: string, commandId: string, override: CommandOverride | null) {

@@ -59,17 +59,11 @@ export const sandboxes = sqliteTable('sandboxes', {
   createdAt: text('created_at').notNull(),
 });
 
-export const palettes = sqliteTable(
-  'palettes',
-  {
-    id: text('id').notNull(),
-    version: text('version').notNull(),
-    palette: text('palette', { mode: 'json' }).notNull(),
-    source: text('source').notNull(),
-    importedAt: text('imported_at').notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.id, t.version] })],
-);
+/** Content of installed palettes by SHA-256 (projects pin id@version + hash). Not a library. */
+export const paletteStore = sqliteTable('palette_store', {
+  sha256: text('sha256').primaryKey(),
+  palette: text('palette', { mode: 'json' }).notNull(),
+});
 
 /** Audit log. No foreign key: runs stay when their project is removed. */
 export const commandRuns = sqliteTable(
@@ -151,7 +145,15 @@ export const marketplaceSources = sqliteTable('marketplace_sources', {
   name: text('name').notNull(),
   kind: text('kind', { enum: ['folder', 'git'] }).notNull(),
   location: text('location').notNull(),
+  builtin: integer('builtin', { mode: 'boolean' }).notNull().default(false),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
   lastRefreshedAt: text('last_refreshed_at'),
   lastError: text('last_error'),
   createdAt: text('created_at').notNull(),
+});
+
+/** Small app-wide settings that are not secrets (secrets go to the Keychain). */
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value', { mode: 'json' }).notNull(),
 });

@@ -4,6 +4,9 @@ import { isSafeRelative, PALETTE_ID } from './palette';
 export const SourceKind = z.enum(['folder', 'git']);
 export type SourceKind = z.infer<typeof SourceKind>;
 
+/** HostBridge's own marketplace (`marketplace/` in its repository): always listed, on by default, never removed. */
+export const BUILTIN_SOURCE_ID = 'hostbridge';
+
 /** A palette marketplace: a folder or git repository with an `index.json`. */
 export const MarketplaceSource = z.object({
   id: z.string(),
@@ -11,6 +14,10 @@ export const MarketplaceSource = z.object({
   kind: SourceKind,
   /** Absolute folder path, or a git URL (https:// or ssh). */
   location: z.string(),
+  /** Shipped with HostBridge: can be turned off, not removed. */
+  builtin: z.boolean().default(false),
+  /** Off: not browsed, offers no updates; installed palettes keep working. */
+  enabled: z.boolean().default(true),
   lastRefreshedAt: z.string().nullable(),
   lastError: z.string().nullable(),
   createdAt: z.string(),
@@ -40,18 +47,20 @@ export const MarketIndex = z.object({
 });
 export type MarketIndex = z.infer<typeof MarketIndex>;
 
-export interface MarketEntry {
+/** One palette version offered by a source, as the palette browser shows it. */
+export interface CatalogEntry {
   sourceId: string;
   sourceName: string;
   id: string;
   version: string;
   name: string;
   description: string;
-  path: string;
-  /** This exact version is already in the library. */
-  inLibrary: boolean;
-  /** Newer than every version of this palette in the library. */
+  /** The version of this palette the project has installed, if any. */
+  installedVersion: string | null;
+  /** Newer than the installed version. */
   newer: boolean;
+  /** Fits the project's detected stack. */
+  suggested: boolean;
 }
 
 const GIT_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9._~\/-]+$/;

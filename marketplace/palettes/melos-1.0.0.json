@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "id": "melos",
+  "name": "Melos",
+  "version": "1.0.0",
+  "description": "Work with a Dart/Flutter monorepo managed by Melos, on the Mac. melos_run runs a script the project defines (melos.yaml, or melos: in pubspec.yaml): its body is the project's, so it asks first and the approval shows what it runs.",
+  "agentHint": "Melos is not installed in this sandbox: run the workspace's scripts with melos_run (the allowed names come from the project), and melos_bootstrap after changing dependencies.",
+  "requires": { "binaries": ["melos"] },
+  "commands": [
+    {
+      "id": "melos_bootstrap",
+      "description": "Link local packages and get dependencies for the whole workspace",
+      "exec": ["melos", "bootstrap"],
+      "env": ["PUB_CACHE"],
+      "timeoutSec": 1800,
+      "approval": "ask"
+    },
+    {
+      "id": "melos_list",
+      "description": "List the workspace's packages with their paths",
+      "exec": ["melos", "list", "--long"],
+      "timeoutSec": 120,
+      "approval": "auto"
+    },
+    {
+      "id": "melos_run",
+      "description": "Run a script defined by the project",
+      "exec": ["melos", "run", "{{script}}", "--no-select"],
+      "params": {
+        "script": { "type": "string", "valuesFrom": "melos-scripts", "description": "Script name from the project's Melos config" }
+      },
+      "env": ["PUB_CACHE", "ANDROID_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME", "DEVELOPER_DIR"],
+      "timeoutSec": 3600,
+      "approval": "ask"
+    },
+    {
+      "id": "melos_clean",
+      "description": "Clean the workspace (melos clean)",
+      "exec": ["melos", "clean"],
+      "timeoutSec": 600,
+      "approval": "ask"
+    }
+  ]
+}

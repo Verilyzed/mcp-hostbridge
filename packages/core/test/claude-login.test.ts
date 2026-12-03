@@ -10,7 +10,7 @@ describe('Claude login', () => {
   it('starts without a login', async () => {
     const { uc } = harness();
     expect(await uc.getClaudeLogin()).toEqual({ configured: false, kind: null, setAt: null, hint: null });
-    expect(await uc.claudeCredentialFor(ctx)).toBeNull();
+    expect((await uc.claudeLaunchFor(ctx)).credential).toBeNull();
   });
 
   it('stores a setup-token, detects its kind and never returns the secret to the UI', async () => {
@@ -30,7 +30,7 @@ describe('Claude login', () => {
     if (!added.ok) throw new Error(added.error.message);
     const ctx = { projectId: added.value.id, worktreeId: added.value.worktrees[0]?.id ?? '' };
     await uc.setClaudeLogin({ secret: API_KEY });
-    expect(await uc.claudeCredentialFor(ctx)).toEqual({ kind: 'apiKey', secret: API_KEY });
+    expect((await uc.claudeLaunchFor(ctx)).credential).toEqual({ kind: 'apiKey', secret: API_KEY });
     const issued = events.find((e) => e.type === 'ClaudeCredentialIssued');
     expect(issued).toMatchObject(ctx);
     expect(JSON.stringify(issued)).not.toContain(API_KEY);
@@ -52,7 +52,7 @@ describe('Claude login', () => {
     await uc.setClaudeLogin({ secret: OAUTH });
     await uc.clearClaudeLogin();
     expect((await uc.getClaudeLogin()).configured).toBe(false);
-    expect(await uc.claudeCredentialFor(ctx)).toBeNull();
+    expect((await uc.claudeLaunchFor(ctx)).credential).toBeNull();
   });
 
   it('treats a corrupt stored value as no login', async () => {
@@ -75,5 +75,24 @@ describe('agent channel', () => {
     const installs = h.provider.scripts.filter((s) => s.name === 'hb-install-guest');
     expect(installs.length).toBe(before + 1);
     expect(installs.at(-1)).toMatchObject({ user: 'root', stdin: '// guest agent' });
+  });
+});
+
+describe('default Claude model', () => {
+  it('is Claude Code’s own default until set, validated, and handed out with the launch', async () => {
+    const { harness } = await import('./harness');
+    const h = harness();
+    const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
+    await h.tasks.idle();
+    if (!added.ok) throw new Error(added.error.message);
+    const ctx = { projectId: added.value.id, worktreeId: added.value.worktrees[0]?.id ?? '' };
+    expect(await h.uc.getClaudeSettings()).toEqual({ model: null });
+    expect((await h.uc.claudeLaunchFor(ctx)).model).toBeNull();
+    expect((await h.uc.setClaudeSettings({ model: 'sonnet[1m]' })).ok).toBe(true);
+    expect(await h.uc.claudeLaunchFor(ctx)).toEqual({ credential: null, model: 'sonnet[1m]' });
+    const bad = await h.uc.setClaudeSettings({ model: '$(whoami)' });
+    expect(!bad.ok && bad.error.code).toBe('InvalidArguments');
+    expect((await h.uc.getClaudeSettings()).model).toBe('sonnet[1m]');
+    expect(h.events.some((e) => e.type === 'ClaudeSettingsChanged')).toBe(true);
   });
 });

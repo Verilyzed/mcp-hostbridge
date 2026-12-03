@@ -7,6 +7,11 @@ export interface IdGenerator {
   next(prefix: 'prj' | 'wt' | 'sbx' | 'run' | 'apr' | 'src' | 'req'): string;
 }
 
+export interface ContentHasher {
+  /** Lower-case hex SHA-256 of the UTF-8 text. */
+  sha256(text: string): string;
+}
+
 export interface Timers {
   /** Calls fn after ms; returns a cancel function. */
   after(ms: number, fn: () => void): () => void;

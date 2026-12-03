@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 2,
+  "id": "android-dev",
+  "name": "Android devices",
+  "version": "1.0.0",
+  "description": "Talk to emulators and devices attached to the host with adb.",
+  "requires": {
+    "binaries": [
+      "adb"
+    ]
+  },
+  "commands": [
+    {
+      "id": "adb_devices",
+      "description": "List attached devices and emulators",
+      "exec": [
+        "adb",
+        "devices",
+        "-l"
+      ],
+      "timeoutSec": 30,
+      "approval": "auto"
+    },
+    {
+      "id": "adb_install",
+      "description": "Install an APK from the project onto a device",
+      "exec": [
+        "adb",
+        "-s",
+        "{{device}}",
+        "install",
+        "-r",
+        "{{apk}}"
+      ],
+      "params": {
+        "device": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9:._-]{1,100}",
+          "description": "Serial from adb_devices"
+        },
+        "apk": {
+          "type": "path",
+          "description": "APK file inside the project"
+        }
+      },
+      "timeoutSec": 300,
+      "approval": "ask"
+    },
+    {
+      "id": "adb_logcat",
+      "description": "Dump recent log lines from a device",
+      "exec": [
+        "adb",
+        "-s",
+        "{{device}}",
+        "logcat",
+        "-d",
+        "-t",
+        "{{lines}}"
+      ],
+      "params": {
+        "device": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9:._-]{1,100}"
+        },
+        "lines": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 500
+        }
+      },
+      "timeoutSec": 60,
+      "approval": "auto"
+    }
+  ],
+  "agentHint": "adb runs on the user's Mac: list devices with adb_devices and read logs with adb_logcat."
+}

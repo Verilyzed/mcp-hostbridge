@@ -71,6 +71,32 @@ describe('NodeFolderInspector.resolveInside', () => {
 
   it('lists entries for stack detection', async () => {
     writeFileSync(join(project, 'package.json'), '{}');
-    expect(await folders.listEntries(project)).toContain('package.json');
+    expect(await folders.listTree(project, 0)).toContain('package.json');
+  });
+});
+
+describe('NodeFolderInspector.listTree', () => {
+  it('lists a few levels deep, without following links or entering build and hidden folders', async () => {
+    const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { NodeFolderInspector } = await import('../src/adapters/host-folder');
+    const root = mkdtempSync(join(tmpdir(), 'hb-tree-'));
+    try {
+      mkdirSync(join(root, 'apps/shop/lib'), { recursive: true });
+      writeFileSync(join(root, 'apps/shop/pubspec.yaml'), 'name: shop\n');
+      mkdirSync(join(root, 'node_modules/x'), { recursive: true });
+      writeFileSync(join(root, 'node_modules/x/pubspec.yaml'), '');
+      mkdirSync(join(root, '.dart_tool/y'), { recursive: true });
+      writeFileSync(join(root, '.dart_tool/y/pubspec.yaml'), '');
+      symlinkSync('/', join(root, 'up'));
+      const tree = await new NodeFolderInspector().listTree(root, 3);
+      expect(tree).toContain('apps/shop/pubspec.yaml');
+      expect(tree).toContain('node_modules');
+      expect(tree.some((p) => p.startsWith('node_modules/') || p.startsWith('.dart_tool/') || p.startsWith('up/'))).toBe(false);
+      expect(await new NodeFolderInspector().listTree(root, 1)).not.toContain('apps/shop/pubspec.yaml');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

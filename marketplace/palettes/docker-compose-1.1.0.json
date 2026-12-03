@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 2,
+  "id": "docker-compose",
+  "name": "Docker Compose on the host",
+  "version": "1.1.0",
+  "description": "Start, stop and inspect the project's compose stack on the host.",
+  "requires": {
+    "binaries": [
+      "docker"
+    ]
+  },
+  "commands": [
+    {
+      "id": "compose_ps",
+      "description": "List the project's compose services",
+      "exec": [
+        "docker",
+        "compose",
+        "ps",
+        "--format",
+        "json"
+      ],
+      "timeoutSec": 60,
+      "approval": "auto"
+    },
+    {
+      "id": "compose_logs",
+      "description": "Show recent logs of one service",
+      "exec": [
+        "docker",
+        "compose",
+        "logs",
+        "--no-color",
+        "--tail",
+        "{{tail}}",
+        "{{service}}"
+      ],
+      "params": {
+        "service": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"
+        },
+        "tail": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 200
+        }
+      },
+      "timeoutSec": 60,
+      "approval": "auto"
+    },
+    {
+      "id": "compose_logs_follow",
+      "kind": "background",
+      "description": "Follow the logs of one service while it runs (docker compose logs -f); stop it when done",
+      "exec": [
+        "docker",
+        "compose",
+        "logs",
+        "--no-color",
+        "--follow",
+        "--tail",
+        "{{tail}}",
+        "{{service}}"
+      ],
+      "params": {
+        "service": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9][A-Za-z0-9_.-]{0,62}"
+        },
+        "tail": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000,
+          "default": 50
+        }
+      },
+      "maxDurationSec": 28800,
+      "approval": "auto"
+    },
+    {
+      "id": "compose_up",
+      "description": "Start the compose stack in the background (docker compose up -d)",
+      "exec": [
+        "docker",
+        "compose",
+        "up",
+        "-d",
+        "--wait"
+      ],
+      "env": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT"
+      ],
+      "timeoutSec": 900,
+      "approval": "ask"
+    },
+    {
+      "id": "compose_down",
+      "description": "Stop the compose stack (keeps volumes)",
+      "exec": [
+        "docker",
+        "compose",
+        "down"
+      ],
+      "env": [
+        "DOCKER_HOST",
+        "DOCKER_CONTEXT"
+      ],
+      "timeoutSec": 300,
+      "approval": "ask"
+    }
+  ],
+  "agentHint": "Docker runs on the user's Mac: manage the project's compose stack with compose_up, compose_ps, compose_logs and compose_down."
+}

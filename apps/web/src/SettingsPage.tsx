@@ -2,6 +2,7 @@ import type { ClaudeLoginKind } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { MarketplacesPanel } from './Marketplaces';
 import { LONG_RUN_MS, NOTIFY_KEY, notificationsSupported } from './notify';
 import { useStored } from './storage';
 import { Chip, ConfirmButton, ErrorText, time } from './ui';
@@ -13,8 +14,75 @@ export function SettingsPage() {
         <h1>Settings</h1>
       </section>
       <ClaudeLoginPanel />
+      <ClaudeModelPanel />
+      <MarketplacesPanel />
       <NotificationsPanel />
     </div>
+  );
+}
+
+/** Claude Code's model aliases; anything else is entered as a full model id. */
+const MODEL_CHOICES: { value: string; label: string }[] = [
+  { value: '', label: 'Claude Code’s default' },
+  { value: 'opus', label: 'Opus (opus)' },
+  { value: 'sonnet', label: 'Sonnet (sonnet)' },
+  { value: 'haiku', label: 'Haiku (haiku)' },
+  { value: 'opusplan', label: 'Opus for planning, Sonnet otherwise (opusplan)' },
+];
+const OTHER = 'other';
+
+function ClaudeModelPanel() {
+  const qc = useQueryClient();
+  const settings = useQuery({ queryKey: ['claude-settings'], queryFn: api.claudeSettings });
+  const save = useMutation({ mutationFn: (model: string | null) => api.setClaudeSettings({ model }), onSettled: () => qc.invalidateQueries({ queryKey: ['claude-settings'] }) });
+  const current = settings.data?.model ?? null;
+  const known = current === null || MODEL_CHOICES.some((c) => c.value === current);
+  const [choice, setChoice] = useState<string | null>(null);
+  const [custom, setCustom] = useState('');
+  const selected = choice ?? (known ? current ?? '' : OTHER);
+  useEffect(() => {
+    if (current && !MODEL_CHOICES.some((c) => c.value === current)) setCustom(current);
+  }, [current]);
+  return (
+    <section className="panel">
+      <h2>Claude model</h2>
+      <p className="muted">
+        The model <code>claude</code> starts with in every sandbox. It applies the next time Claude starts; <code>/model</code> in a session and{' '}
+        <code>--model</code> still switch.
+      </p>
+      <form
+        className="row wrap-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate(selected === OTHER ? custom.trim() || null : selected || null, { onSuccess: () => setChoice(null) });
+        }}
+      >
+        <select id="claude-model" aria-label="Default Claude model" value={selected} disabled={settings.isLoading} onChange={(e) => setChoice(e.target.value)}>
+          {MODEL_CHOICES.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+          <option value={OTHER}>Another model id…</option>
+        </select>
+        {selected === OTHER && (
+          <input
+            id="claude-model-id"
+            aria-label="Model id"
+            className="grow"
+            placeholder="e.g. claude-opus-5-5 or sonnet[1m]"
+            value={custom}
+            onChange={(e) => setCustom(e.target.value)}
+            spellCheck={false}
+          />
+        )}
+        <button type="submit" className="secondary" disabled={save.isPending}>
+          {save.isPending ? 'Saving…' : 'Save'}
+        </button>
+        {save.isSuccess && choice === null && <span className="ok-text small">Saved</span>}
+      </form>
+      <ErrorText error={settings.error ?? save.error} />
+    </section>
   );
 }
 

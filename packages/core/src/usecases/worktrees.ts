@@ -94,11 +94,20 @@ export function worktreeFolder(projectPath: string, branch: string): string {
   return `${parent === '/' ? '' : parent}/${base}.worktrees/${branchSlug(branch)}`;
 }
 
-export function worktreeUseCases(deps: CoreDeps) {
+/** What worktree use cases need from background commands: they stop with their worktree. */
+export interface BackgroundControl {
+  isRunning(runId: string): boolean;
+  stopWorktreeCommands(worktreeId: string, reason: string): Promise<number>;
+}
+
+const NO_BACKGROUND: BackgroundControl = { isRunning: () => false, stopWorktreeCommands: async () => 0 };
+
+export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl = NO_BACKGROUND) {
   const now = () => deps.clock.now().toISOString();
 
+  /** Runs that block a delete; background commands do not, they are stopped with the worktree. */
   async function activeRuns(worktreeId: string) {
-    return (await deps.runs.listByStatus(['running', 'awaiting-approval'])).filter((r) => r.worktreeId === worktreeId).length;
+    return (await deps.runs.listByStatus(['running', 'awaiting-approval'])).filter((r) => r.worktreeId === worktreeId && !background.isRunning(r.id)).length;
   }
 
   /**
@@ -311,6 +320,7 @@ export function worktreeUseCases(deps: CoreDeps) {
         if (losing.length && !opts.discardChanges) return err(errors.worktreeDirty(worktreeId, losing.join(', ')));
       }
 
+      await background.stopWorktreeCommands(worktreeId, 'stopped: the worktree was deleted');
       const deleting = await transition(deps, wt, 'deleting');
       let step = 'sandbox.remove';
       try {
@@ -396,6 +406,7 @@ export function worktreeUseCases(deps: CoreDeps) {
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
       const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
+      await background.stopWorktreeCommands(worktreeId, 'stopped: the sandbox was stopped');
       try {
         if ((await deps.provider.status(sandbox.ref)) === 'running') await deps.provider.stop(sandbox.ref);
       } catch (e) {

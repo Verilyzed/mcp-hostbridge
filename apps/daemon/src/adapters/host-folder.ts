@@ -27,12 +27,29 @@ export class NodeFolderInspector implements HostFolderInspector {
   homeDir() {
     return homedir();
   }
-  async listEntries(path: string): Promise<string[]> {
-    try {
-      return (await readdir(path)).slice(0, 2000);
-    } catch {
-      return [];
+  async listTree(path: string, maxDepth: number): Promise<string[]> {
+    const out: string[] = [];
+    let level = [''];
+    for (let depth = 0; depth <= maxDepth && level.length && out.length < MAX_TREE; depth++) {
+      const next: string[] = [];
+      for (const rel of level) {
+        let entries: import('node:fs').Dirent[];
+        try {
+          entries = await readdir(join(path, rel), { withFileTypes: true });
+        } catch {
+          continue;
+        }
+        for (const e of entries) {
+          if (out.length >= MAX_TREE) break;
+          const child = rel ? `${rel}/${e.name}` : e.name;
+          out.push(child);
+          // Dirents of symlinks are not directories: links are never followed.
+          if (e.isDirectory() && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')) next.push(child);
+        }
+      }
+      level = next;
     }
+    return out;
   }
   async resolveInside(root: string, path: string): Promise<string | null> {
     try {
@@ -46,6 +63,10 @@ export class NodeFolderInspector implements HostFolderInspector {
 }
 
 const MAX_CONFIG_BYTES = 256 * 1024;
+/** Stack detection never needs more than this, and must stay fast on huge folders. */
+const MAX_TREE = 5000;
+/** Build and dependency folders: never where a project's own markers are. */
+const SKIP_DIRS = new Set(['node_modules', 'build', 'dist', 'Pods', 'DerivedData', 'vendor', 'target', 'coverage']);
 const sha256 = (text: string) => `sha256:${createHash('sha256').update(text).digest('hex')}`;
 
 /**

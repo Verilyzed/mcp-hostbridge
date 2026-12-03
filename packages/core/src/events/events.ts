@@ -29,8 +29,8 @@ export type DomainEvent =
   | { type: 'ProjectConfigChanged'; at: string; projectId: string }
   | { type: 'WorktreeRemoved'; at: string; projectId: string; worktreeId: string; branch: string | null }
   | { type: 'MarketplaceChanged'; at: string; sourceId: string }
-  | { type: 'PaletteLibraryChanged'; at: string; paletteId: string }
   | { type: 'ClaudeLoginChanged'; at: string; configured: boolean }
+  | { type: 'ClaudeSettingsChanged'; at: string }
   | { type: 'ClaudeCredentialIssued'; at: string; projectId: string; worktreeId: string }
   | { type: 'ApprovalRequested'; at: string; projectId: string; approval: ApprovalRequest }
   | { type: 'ApprovalDecided'; at: string; projectId: string; approval: ApprovalRequest }

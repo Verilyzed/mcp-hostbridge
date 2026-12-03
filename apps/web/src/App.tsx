@@ -3,7 +3,6 @@ import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tansta
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { LONG_RUN_MS, notify } from './notify';
-import { PalettesPage } from './PalettesPage';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
 import { RequestRow } from './Requests';
@@ -19,8 +18,8 @@ const EVENTS = [
   'SandboxCreated',
   'SandboxIsolationChecked',
   'ProjectConfigChanged',
-  'PaletteLibraryChanged',
   'ClaudeLoginChanged',
+  'ClaudeSettingsChanged',
   'ApprovalRequested',
   'ApprovalDecided',
   'CommandRequested',
@@ -71,13 +70,11 @@ function notifyFor(e: DomainEvent, qc: QueryClient) {
 type Route =
   | { page: 'projects' }
   | { page: 'project'; id: string; worktree: string | null }
-  | { page: 'palettes' }
   | { page: 'settings' };
 function parseHash(): Route {
   const [path = '', query = ''] = location.hash.replace(/^#/, '').split('?');
   const [, page, id] = path.split('/');
   if (page === 'project' && id) return { page: 'project', id, worktree: new URLSearchParams(query).get('worktree') };
-  if (page === 'palettes') return { page: 'palettes' };
   if (page === 'settings') return { page: 'settings' };
   return { page: 'projects' };
 }
@@ -125,9 +122,6 @@ export function App() {
             <a href="#/" aria-current={route.page === 'projects' || route.page === 'project' ? 'page' : undefined}>
               Projects
             </a>
-            <a href="#/palettes" aria-current={route.page === 'palettes' ? 'page' : undefined}>
-              Palettes
-            </a>
             <a href="#/settings" aria-current={route.page === 'settings' ? 'page' : undefined}>
               Settings
             </a>
@@ -146,7 +140,6 @@ export function App() {
         <Approvals />
         {route.page === 'projects' && <ProjectsPage provider={provider.data} />}
         {route.page === 'project' && <ProjectPage key={route.id} id={route.id} focusWorktree={route.worktree} />}
-        {route.page === 'palettes' && <PalettesPage />}
         {route.page === 'settings' && <SettingsPage />}
       </main>
       {jumping && <JumpTo onClose={() => setJumping(false)} />}

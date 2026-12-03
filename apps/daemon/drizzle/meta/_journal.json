@@ -50,6 +50,20 @@
       "when": 1796133154693,
       "tag": "0006_phase7",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796230543184,
+      "tag": "0007_phase8",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796234591741,
+      "tag": "0008_claude_settings",
+      "breakpoints": true
     }
   ]
 }

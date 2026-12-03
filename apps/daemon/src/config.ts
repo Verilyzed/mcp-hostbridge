@@ -26,6 +26,8 @@ export interface DaemonConfig {
   gh: string;
   /** VS Code's user settings folder, checked before a sandbox gets a VS Code window. */
   vscodeUserDir: string;
+  /** HostBridge's own palette marketplace (`marketplace/` in this repository). */
+  marketplaceDir: string;
 }
 
 const ORBCTL_CANDIDATES = [
@@ -59,5 +61,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): DaemonConfig {
     githubHosts: (env.HB_GITHUB_HOSTS ?? 'github.com').split(',').map((h) => h.trim()).filter(Boolean),
     gh: env.HB_GH ?? GH_CANDIDATES.find((p) => existsSync(p)) ?? 'gh',
     vscodeUserDir: resolve(env.HB_VSCODE_USER_DIR ?? defaultVsCodeUserDir(homedir())),
+    marketplaceDir: resolve(dirname(fileURLToPath(import.meta.url)), '../../../marketplace'),
   };
 }

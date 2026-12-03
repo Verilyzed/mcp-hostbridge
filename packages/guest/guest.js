@@ -189,11 +189,14 @@ function markOnboarded(credential) {
   } catch {}
 }
 
+/** Same rule as the host's (ClaudeModel): a model alias or id, nothing else reaches the environment. */
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,99}$/;
+
 function claude(args) {
   const { spawn } = require('node:child_process');
   let launched = false;
 
-  const launch = (credential, note) => {
+  const launch = (credential, note, model = null) => {
     if (launched) return;
     launched = true;
     clearTimeout(timer);
@@ -208,6 +211,8 @@ function claude(args) {
       else env.ANTHROPIC_API_KEY = credential.secret;
       markOnboarded(credential);
     }
+    // HostBridge's default model, unless this shell already chose one (ANTHROPIC_MODEL); --model and /model still win.
+    if (model && !env.ANTHROPIC_MODEL) env.ANTHROPIC_MODEL = model;
     const program = realClaude();
     if (!program) {
       process.stderr.write('hostbridge: claude is not installed in this sandbox\n');
@@ -266,10 +271,11 @@ function claude(args) {
     }
     if (msg.id !== 1) return;
     const credential = msg.result && msg.result.credential;
+    const model = msg.result && typeof msg.result.model === 'string' && MODEL.test(msg.result.model) ? msg.result.model : null;
     if (msg.error) launch(null, `${msg.error.message}; starting claude without the shared login.`);
     else if (credential && (credential.kind === 'oauth' || credential.kind === 'apiKey') && typeof credential.secret === 'string') {
-      launch(credential, null);
-    } else launch(null, null);
+      launch(credential, null, model);
+    } else launch(null, null, model);
   };
   attempt();
 }

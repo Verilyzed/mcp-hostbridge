@@ -1,0 +1,389 @@
+{
+  "schemaVersion": 2,
+  "id": "flutter",
+  "name": "Flutter",
+  "version": "2.0.0",
+  "description": "Test, analyze, build and run Flutter apps with the Mac's Flutter SDK, simulators, emulators and devices. Tests, builds and runs execute project code on the Mac (Gradle, CocoaPods, build hooks, analyzer plugins): these ask first; set them to automatic only if you trust the agent's edits.",
+  "agentHint": "Flutter and Dart are not installed in this sandbox: they run on the user's Mac. Use flutter_test, flutter_analyze and build_runner instead of running flutter or dart here; start the app with flutter_run (hot reload: send_command_input with r).",
+  "requires": {
+    "binaries": [
+      "flutter"
+    ]
+  },
+  "commands": [
+    {
+      "id": "flutter_doctor",
+      "description": "Show the Mac's Flutter toolchain status",
+      "exec": [
+        "flutter",
+        "doctor",
+        "-v"
+      ],
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR",
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 180,
+      "approval": "auto"
+    },
+    {
+      "id": "flutter_devices",
+      "description": "List devices, simulators and emulators Flutter can target (ids for -d)",
+      "exec": [
+        "flutter",
+        "devices"
+      ],
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR"
+      ],
+      "timeoutSec": 120,
+      "approval": "auto"
+    },
+    {
+      "id": "flutter_emulators",
+      "description": "List emulators and simulators that can be launched",
+      "exec": [
+        "flutter",
+        "emulators"
+      ],
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR"
+      ],
+      "timeoutSec": 120,
+      "approval": "auto"
+    },
+    {
+      "id": "flutter_emulator_launch",
+      "description": "Launch an emulator or simulator by id",
+      "exec": [
+        "flutter",
+        "emulators",
+        "--launch",
+        "{{emulator}}"
+      ],
+      "params": {
+        "emulator": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9._-]{1,100}",
+          "description": "Id from flutter_emulators"
+        }
+      },
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR"
+      ],
+      "timeoutSec": 180,
+      "approval": "auto"
+    },
+    {
+      "id": "flutter_pub_get",
+      "description": "Resolve the project's Dart and Flutter dependencies",
+      "exec": [
+        "flutter",
+        "pub",
+        "get"
+      ],
+      "env": [
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 600,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_analyze",
+      "description": "Analyze the project's Dart code (errors, warnings, lints)",
+      "exec": [
+        "flutter",
+        "analyze",
+        "--no-pub",
+        "{{target}}"
+      ],
+      "params": {
+        "target": {
+          "type": "path",
+          "optional": true,
+          "description": "File or folder to analyze; default: the whole project"
+        }
+      },
+      "env": [
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 900,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_test",
+      "description": "Run unit and widget tests (no device needed)",
+      "exec": [
+        "flutter",
+        "test",
+        "--reporter=expanded",
+        "--plain-name={{name}}",
+        "{{coverage}}",
+        "{{target}}"
+      ],
+      "params": {
+        "target": {
+          "type": "path",
+          "optional": true,
+          "description": "Test file or folder; default: all tests under test/"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "[ -~]{1,200}",
+          "optional": true,
+          "description": "Only tests whose name contains this text"
+        },
+        "coverage": {
+          "type": "boolean",
+          "flag": "--coverage",
+          "description": "Write coverage/lcov.info"
+        }
+      },
+      "env": [
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 1800,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_integration_test",
+      "description": "Run integration tests on a device, simulator or emulator",
+      "exec": [
+        "flutter",
+        "test",
+        "{{target}}",
+        "-d",
+        "{{device}}"
+      ],
+      "params": {
+        "target": {
+          "type": "path",
+          "default": "integration_test",
+          "description": "Integration test file or folder"
+        },
+        "device": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9._:-]{1,100}",
+          "description": "Id from flutter_devices"
+        }
+      },
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR",
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 3600,
+      "approval": "ask"
+    },
+    {
+      "id": "build_runner",
+      "description": "Generate code once (dart run build_runner build --delete-conflicting-outputs)",
+      "exec": [
+        "dart",
+        "run",
+        "build_runner",
+        "build",
+        "--delete-conflicting-outputs"
+      ],
+      "env": [
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 1800,
+      "approval": "ask"
+    },
+    {
+      "id": "build_runner_watch",
+      "kind": "background",
+      "description": "Keep generating code while files change (build_runner watch); stop it when done",
+      "exec": [
+        "dart",
+        "run",
+        "build_runner",
+        "watch",
+        "--delete-conflicting-outputs"
+      ],
+      "env": [
+        "PUB_CACHE"
+      ],
+      "ready": "Succeeded after|Built with build_runner",
+      "timeoutSec": 900,
+      "maxDurationSec": 28800,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_build",
+      "description": "Build the app for a target platform",
+      "exec": [
+        "flutter",
+        "build",
+        "{{target}}",
+        "--{{mode}}",
+        "--flavor={{flavor}}"
+      ],
+      "params": {
+        "target": {
+          "type": "string",
+          "enum": [
+            "apk",
+            "appbundle",
+            "ios",
+            "ipa",
+            "macos",
+            "web"
+          ]
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "profile",
+            "release"
+          ],
+          "default": "debug"
+        },
+        "flavor": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9_-]{1,50}",
+          "optional": true
+        }
+      },
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR",
+        "PUB_CACHE"
+      ],
+      "timeoutSec": 3600,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_run",
+      "kind": "background",
+      "description": "Build, install and start the app on a device and keep it running; send r (hot reload), R (hot restart) or q (quit)",
+      "exec": [
+        "flutter",
+        "run",
+        "-d",
+        "{{device}}",
+        "--{{mode}}",
+        "--flavor={{flavor}}",
+        "--target={{target}}"
+      ],
+      "params": {
+        "device": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9._:-]{1,100}",
+          "description": "Id from flutter_devices"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "debug",
+            "profile",
+            "release"
+          ],
+          "default": "debug"
+        },
+        "flavor": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9_-]{1,50}",
+          "optional": true
+        },
+        "target": {
+          "type": "path",
+          "optional": true,
+          "description": "Entry point; default: lib/main.dart"
+        }
+      },
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR",
+        "PUB_CACHE"
+      ],
+      "ready": "Flutter run key commands",
+      "input": {
+        "r": "hot reload",
+        "R": "hot restart",
+        "q": "quit"
+      },
+      "timeoutSec": 1800,
+      "maxDurationSec": 28800,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_attach",
+      "kind": "background",
+      "description": "Attach to an app already running on a device (started from the IDE or flutter run) for hot reload; send r, R or q",
+      "exec": [
+        "flutter",
+        "attach",
+        "-d",
+        "{{device}}",
+        "--app-id={{app_id}}",
+        "--debug-url={{debug_url}}"
+      ],
+      "params": {
+        "device": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9._:-]{1,100}",
+          "description": "Id from flutter_devices"
+        },
+        "app_id": {
+          "type": "string",
+          "pattern": "[A-Za-z0-9._-]{1,200}",
+          "optional": true,
+          "description": "Bundle id / package name, when several apps run"
+        },
+        "debug_url": {
+          "type": "string",
+          "pattern": "https?://(127\\.0\\.0\\.1|localhost):[0-9]{1,5}/[A-Za-z0-9_=-]*/?",
+          "optional": true,
+          "description": "VM service URL printed by the app"
+        }
+      },
+      "env": [
+        "ANDROID_HOME",
+        "ANDROID_SDK_ROOT",
+        "JAVA_HOME",
+        "DEVELOPER_DIR",
+        "PUB_CACHE"
+      ],
+      "ready": "Flutter run key commands",
+      "input": {
+        "r": "hot reload",
+        "R": "hot restart",
+        "q": "detach"
+      },
+      "timeoutSec": 600,
+      "maxDurationSec": 28800,
+      "approval": "ask"
+    },
+    {
+      "id": "flutter_clean",
+      "description": "Delete build outputs (build/, .dart_tool/)",
+      "exec": [
+        "flutter",
+        "clean"
+      ],
+      "timeoutSec": 300,
+      "approval": "ask"
+    }
+  ]
+}

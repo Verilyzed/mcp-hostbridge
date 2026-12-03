@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { harness } from './harness';
 
 const diagnostics = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   id: 'diag',
   name: 'Diagnostics',
   version: '1.0.0',
@@ -30,12 +30,10 @@ const diagnostics = {
 
 async function setup() {
   const h = harness();
-  const imported = await h.uc.importPalette(diagnostics, 'test');
-  if (!imported.ok) throw new Error(imported.error.message);
   const added = await h.uc.addProject({ name: 'shop', hostPath: '/Users/dev/shop' });
   await h.tasks.idle();
   if (!added.ok) throw new Error(added.error.message);
-  const installed = await h.uc.installPalette(added.value.id, { id: 'diag', version: '1.0.0' });
+  const installed = await h.uc.installPaletteFile(added.value.id, diagnostics);
   if (!installed.ok) throw new Error(installed.error.message);
   const ctx = { projectId: added.value.id, worktreeId: added.value.worktrees[0]?.id ?? '' };
   return { ...h, ctx };
@@ -46,7 +44,7 @@ describe('runCommand', () => {
     const { uc, ctx, runner } = await setup();
     runner.reply = () => ({ stdout: 'Darwin mac 25.0\n' });
     const r = await uc.runCommand(ctx, 'host_uname', {});
-    expect(r.ok && r.value.stdout).toBe('Darwin mac 25.0\n');
+    expect(r.ok && 'stdout' in r.value && r.value.stdout).toBe('Darwin mac 25.0\n');
     expect(runner.calls[0]?.argv).toEqual(['uname', '-a']);
     expect(runner.calls[0]?.opts.cwd).toBe('/Users/dev/shop');
     expect(runner.calls[0]?.opts.env).toEqual({ PATH: '/usr/bin:/bin', HOME: '/Users/dev' });
@@ -58,7 +56,7 @@ describe('runCommand', () => {
     const { uc, ctx, runner } = await setup();
     runner.reply = () => ({ exitCode: 127, stderr: 'spawn uname ENOENT\n' });
     const r = await uc.runCommand(ctx, 'host_uname', {});
-    expect(r.ok && r.value.stderr).toMatch(/uname was not found on HostBridge's PATH \(\/usr\/bin:\/bin\)\. .*login shell/);
+    expect(r.ok && 'stderr' in r.value && r.value.stderr).toMatch(/uname was not found on HostBridge's PATH \(\/usr\/bin:\/bin\)\. .*login shell/);
     const runs = await uc.listRuns(ctx.projectId);
     expect(runs[0]).toMatchObject({ status: 'failed', exitCode: 127, error: expect.stringMatching(/HB_COMMAND_PATH/) });
   });
@@ -168,7 +166,7 @@ describe('project config', () => {
   it('writes installs to .hostbridge/project.json', async () => {
     const { configStore, ctx, uc } = await setup();
     const text = configStore.files.get('/Users/dev/shop') ?? '';
-    expect(JSON.parse(text).palettes).toEqual([{ id: 'diag', version: '1.0.0' }]);
+    expect(JSON.parse(text).palettes).toEqual([{ id: 'diag', version: '1.0.0', source: 'file', sha256: expect.any(String) }]);
     const view = await uc.getProject(ctx.projectId);
     expect(view.ok && view.value.configDrift).toBe('none');
   });
@@ -176,7 +174,8 @@ describe('project config', () => {
   it('ignores edits on disk until the user accepts them', async () => {
     const { configStore, ctx, uc, runner } = await setup();
     // The agent rewrites the file to auto-approve a command.
-    const edited = JSON.stringify({ palettes: [{ id: 'diag', version: '1.0.0' }], overrides: { host_echo: { approval: 'auto' } } });
+    const palettes = JSON.parse(configStore.files.get('/Users/dev/shop') ?? '{}').palettes;
+    const edited = JSON.stringify({ schemaVersion: 2, palettes, overrides: { host_echo: { approval: 'auto' } } });
     configStore.files.set('/Users/dev/shop', edited);
     const view = await uc.getProject(ctx.projectId);
     expect(view.ok && view.value.configDrift).toBe('changed');
@@ -213,24 +212,45 @@ describe('project config', () => {
   it('flags an unsafe config path', async () => {
     const { configStore, ctx, uc } = await setup();
     configStore.unsafe.set('/Users/dev/shop', '.hostbridge is a symlink');
-    const r = await uc.installPalette(ctx.projectId, { id: 'diag', version: '1.0.0' });
+    const r = await uc.installPaletteFile(ctx.projectId, diagnostics);
     expect(!r.ok && r.error.code).toBe('ConfigUnsafe');
   });
 });
 
-describe('palette library', () => {
-  it('never changes an imported version', async () => {
-    const { uc } = await setup();
-    const changed = { ...diagnostics, commands: diagnostics.commands.slice(0, 1) };
-    const r = await uc.importPalette(changed, 'test');
-    expect(!r.ok && r.error.message).toMatch(/bump the version/);
-    expect((await uc.importPalette(diagnostics, 'test')).ok).toBe(true);
+describe('installed palettes', () => {
+  it('pin the content: id, version, source and hash in project.json; the content is kept by hash', async () => {
+    const { uc, ctx, configStore, deps } = await setup();
+    const file = JSON.parse(configStore.files.get('/Users/dev/shop') ?? '{}');
+    expect(file).toMatchObject({ schemaVersion: 2, palettes: [{ id: 'diag', version: '1.0.0', source: 'file', sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }] });
+    expect(await deps.palettes.get(file.palettes[0].sha256)).toMatchObject({ id: 'diag' });
+    const installed = await uc.installedPalettes(ctx.projectId);
+    expect(installed.ok && installed.value[0]).toMatchObject({ sourceName: 'file', problem: null, palette: { id: 'diag' } });
   });
 
-  it('will not remove a palette a project uses', async () => {
-    const { uc } = await setup();
-    const r = await uc.removePalette('diag', '1.0.0');
-    expect(!r.ok && r.error.code).toBe('PaletteInUse');
+  it('show what an update changes, and drop content no project pins after uninstall', async () => {
+    const { uc, ctx, deps } = await setup();
+    const next = { ...diagnostics, version: '1.1.0', commands: [{ ...diagnostics.commands[0], exec: ['uname', '-m'] }] };
+    const preview = await uc.previewPaletteFile(ctx.projectId, next);
+    expect(preview.ok && preview.value).toMatchObject({ installedVersion: '1.0.0', diff: { changed: [{ id: 'host_uname', needsReapproval: true }] } });
+    expect(preview.ok && preview.value.diff.removed).toContain('host_echo');
+    expect((await uc.installPaletteFile(ctx.projectId, next)).ok).toBe(true);
+    expect((deps.palettes as unknown as { rows: Map<string, unknown> }).rows.size).toBe(1);
+    expect((await uc.uninstallPalette(ctx.projectId, 'diag')).ok).toBe(true);
+    expect((deps.palettes as unknown as { rows: Map<string, unknown> }).rows.size).toBe(0);
+  });
+
+  it('refuse a palette whose command ids another installed palette already has', async () => {
+    const { uc, ctx } = await setup();
+    const other = { ...diagnostics, id: 'other', commands: [diagnostics.commands[0]] };
+    const r = await uc.installPaletteFile(ctx.projectId, other);
+    expect(!r.ok && r.error.message).toMatch(/host_uname is already provided by diag/);
+  });
+
+  it('refuse an old project.json format with a clear message', async () => {
+    const { uc, ctx, configStore } = await setup();
+    configStore.files.set('/Users/dev/shop', JSON.stringify({ schemaVersion: 1, palettes: [{ id: 'diag', version: '1.0.0' }] }));
+    const review = await uc.reviewConfig(ctx.projectId);
+    expect(review.ok && review.value.issues.map((i) => i.message).join(' ')).toMatch(/install them again/);
   });
 
   it('exports the project command set with overrides applied', async () => {
@@ -241,7 +261,7 @@ describe('palette library', () => {
     if (!r.ok) throw new Error(r.error.message);
     expect(r.value.commands.find((c) => c.id === 'host_echo')?.approval).toBe('auto');
     expect(r.value.commands.some((c) => c.id === 'never')).toBe(false);
-    const roundTrip = await uc.previewPalette(r.value);
+    const roundTrip = await uc.previewPaletteFile(ctx.projectId, r.value);
     expect(roundTrip.ok).toBe(true);
   });
 });
@@ -255,5 +275,62 @@ describe('bootstrap', () => {
       ['hb-register-mcp', 'dev'],
     ]);
     expect(provider.scripts.find((s) => s.name === 'hb-install-guest')?.stdin).toBe('// guest agent');
+  });
+});
+
+describe('values read from the project', () => {
+  const melos = {
+    schemaVersion: 2,
+    id: 'melos',
+    name: 'Melos',
+    version: '1.0.0',
+    commands: [
+      {
+        id: 'melos_run',
+        description: 'Run a script defined by the project',
+        exec: ['melos', 'run', '{{script}}', '--no-select'],
+        params: { script: { type: 'string', valuesFrom: 'melos-scripts' } },
+        approval: 'ask',
+      },
+    ],
+  };
+
+  async function withMelos() {
+    const h = await setup();
+    const r = await h.uc.installPaletteFile(h.ctx.projectId, melos);
+    if (!r.ok) throw new Error(r.error.message);
+    h.projectValues.set('melos-scripts', '/Users/dev/shop', [
+      { value: 'test', detail: 'melos exec -- flutter test' },
+      { value: 'analyze', detail: 'melos exec -- flutter analyze' },
+    ]);
+    return h;
+  }
+
+  it('become the tool enum, so the agent sees the exact choices', async () => {
+    const { uc, ctx } = await withMelos();
+    const cmd = (await uc.listAgentCommands(ctx)).find((c) => c.id === 'melos_run');
+    expect(cmd?.inputSchema).toMatchObject({ properties: { script: { type: 'string', enum: ['test', 'analyze'] } }, required: ['script'] });
+  });
+
+  it('are checked again at run time, and the approval shows what the script runs', async () => {
+    const { uc, ctx, runner } = await withMelos();
+    const bad = await uc.runCommand(ctx, 'melos_run', { script: 'deploy' });
+    expect(!bad.ok && bad.error.message).toMatch(/must be one of the project's melos-scripts: test, analyze/);
+    const running = uc.runCommand(ctx, 'melos_run', { script: 'test' });
+    await new Promise((r) => setTimeout(r, 0));
+    const [approval] = await uc.listPendingApprovals();
+    expect(approval?.description).toBe('Run a script defined by the project\nscript test runs: melos exec -- flutter test');
+    await uc.decideApproval(approval?.id ?? '', true, null);
+    expect((await running).ok).toBe(true);
+    expect(runner.calls[0]?.argv).toEqual(['melos', 'run', 'test', '--no-select']);
+  });
+
+  it('say so when the project file cannot be read', async () => {
+    const { uc, ctx, projectValues } = await withMelos();
+    projectValues.failWith = 'melos.yaml: bad indentation';
+    const r = await uc.runCommand(ctx, 'melos_run', { script: 'test' });
+    expect(!r.ok && r.error.message).toMatch(/melos-scripts could not be read: melos.yaml: bad indentation/);
+    const cmd = (await uc.listAgentCommands(ctx)).find((c) => c.id === 'melos_run');
+    expect(JSON.stringify(cmd?.inputSchema)).toMatch(/None found in the project/);
   });
 });

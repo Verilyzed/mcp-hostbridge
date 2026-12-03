@@ -1,11 +1,10 @@
-import { type CommandInfo, type CommandRun, diffPalettes, type ProjectView } from '@hostbridge/core';
+import type { CommandRun, ProjectView } from '@hostbridge/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { api, type StoredPalette } from './api';
-import { RequestStatus } from './Requests';
+import { api } from './api';
+import { CommandsSection } from './Commands';
 import { useStored } from './storage';
 import { HostFeaturesPanel } from './HostFeatures';
-import { Argv, Chip, ConfirmButton, ErrorText, FoldSection, openSection, PolicyChip, time } from './ui';
+import { Argv, Chip, ConfirmButton, ErrorText, FoldSection, openSection, time } from './ui';
 import { WorktreesSection } from './Worktrees';
 import { EMPTY_RUN_FILTER, filterRuns, type RunFilter, type RunOutcome } from './worktree-list';
 
@@ -56,10 +55,8 @@ export function ProjectPage({ id, focusWorktree = null }: { id: string; focusWor
       {p.configDrift !== 'none' && <ConfigReview project={p} />}
       <WorktreesSection project={p} focusId={focusWorktree} />
       <HostFeaturesPanel project={p} />
-      <CommandsPanel project={p} />
-      <PalettesPanel project={p} />
+      <CommandsSection project={p} />
       <ClaudeLoginPanel project={p} />
-      <RequestHistory projectId={p.id} />
       <AuditLog project={p} />
     </div>
   );
@@ -74,12 +71,13 @@ function SectionBar({ project: p }: { project: ProjectView }) {
   const items: { id: string; label: string; meta?: string; hot?: boolean }[] = [
     { id: 'worktrees', label: 'Worktrees', meta: String(p.worktrees.length) },
     { id: 'features', label: 'Host features' },
-    { id: 'commands', label: 'Commands', meta: commands.data ? String(commands.data.commands.length) : undefined },
-    { id: 'palettes', label: 'Palettes', meta: String(p.config.palettes.length) },
+    {
+      id: 'commands',
+      label: 'Commands',
+      meta: pendingRequests ? `${pendingRequests} request${pendingRequests === 1 ? '' : 's'}` : commands.data ? String(commands.data.commands.length) : undefined,
+      hot: pendingRequests > 0,
+    },
     { id: 'login', label: 'Claude login' },
-    ...((requests.data?.length ?? 0) > 0
-      ? [{ id: 'requests', label: 'Requests', meta: pendingRequests ? `${pendingRequests} pending` : String(requests.data?.length), hot: pendingRequests > 0 }]
-      : []),
     { id: 'audit', label: 'Audit log', meta: runs.data ? String(runs.data.length) : undefined },
   ];
   return (
@@ -134,10 +132,15 @@ function ConfigReview({ project: p }: { project: ProjectView }) {
             <ul>
               {r.paletteChanges.added.map((x) => (
                 <li key={`a${x.id}${x.version}`}>
-                  Adds palette <code>{x.id}@{x.version}</code>
-                  {r.paletteChanges.missingFromLibrary.some((m) => m.id === x.id && m.version === x.version) && (
-                    <span className="error"> (not in your library: import it first)</span>
-                  )}
+                  Adds palette <code>{x.id}@{x.version}</code> <span className="muted small">from {x.source}</span>
+                  {r.paletteChanges.unavailable
+                    .filter((u) => u.ref.id === x.id && u.ref.version === x.version)
+                    .map((u) => (
+                      <span key={u.reason} className="error">
+                        {' '}
+                        ({u.reason})
+                      </span>
+                    ))}
                 </li>
               ))}
               {r.paletteChanges.removed.map((x) => (
@@ -177,271 +180,6 @@ function ConfigReview({ project: p }: { project: ProjectView }) {
   );
 }
 
-function CommandsPanel({ project: p }: { project: ProjectView }) {
-  const qc = useQueryClient();
-  const commands = useQuery({ queryKey: ['commands', p.id], queryFn: () => api.commands(p.id) });
-  const done = () => qc.invalidateQueries();
-  const setMcp = useMutation({ mutationFn: (v: boolean) => api.setMcp(p.id, v), onSettled: done });
-  const locked = p.configDrift !== 'none';
-
-  return (
-    <FoldSection
-      id="commands"
-      title="Host commands (mounted worktrees)"
-      meta={commands.data ? `${commands.data.commands.length}` : undefined}
-      attention={(commands.data?.problems.length ?? 0) > 0}
-      actions={
-        (commands.data?.commands.length ?? 0) > 0 && (
-          <a className="button secondary small" href={`/api/projects/${p.id}/export`} download>
-            Export as palette
-          </a>
-        )
-      }
-    >
-      {commands.data?.problems.map((m) => (
-        <p key={m} className="error">
-          {m}
-        </p>
-      ))}
-      {commands.data?.commands.length === 0 && <p className="muted">No commands yet. Install a palette below, or let Claude ask for one (request_command).</p>}
-      {(commands.data?.commands.length ?? 0) > 0 && (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Command</th>
-                <th>Runs</th>
-                <th>Approval</th>
-                <th>Enabled</th>
-              </tr>
-            </thead>
-            <tbody>
-              {commands.data?.commands.map((c) => (
-                <CommandRow key={c.id} projectId={p.id} command={c} override={p.config.overrides[c.id]} locked={locked} />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <label className="toggle" htmlFor="mcp-command-tools">
-        <input
-          id="mcp-command-tools"
-          type="checkbox"
-          checked={p.config.mcp.commandTools}
-          disabled={locked || setMcp.isPending}
-          onChange={(e) => setMcp.mutate(e.target.checked)}
-        />
-        Also show each command to the agent as its own tool (besides <code>run_command</code>)
-      </label>
-      <ErrorText error={setMcp.error} />
-    </FoldSection>
-  );
-}
-
-function CommandRow({
-  projectId,
-  command: c,
-  override,
-  locked,
-}: {
-  projectId: string;
-  command: CommandInfo;
-  override: import('@hostbridge/core').CommandOverride | undefined;
-  locked: boolean;
-}) {
-  const qc = useQueryClient();
-  const save = useMutation({
-    mutationFn: (next: import('@hostbridge/core').CommandOverride | null) => api.setOverride(projectId, c.id, next),
-    onSettled: () => qc.invalidateQueries(),
-  });
-  const remove = useMutation({
-    mutationFn: () => api.removeProjectCommand(projectId, c.id),
-    onSettled: () => qc.invalidateQueries(),
-  });
-  const own = c.paletteId === 'project';
-  const update = (patch: Partial<import('@hostbridge/core').CommandOverride>) => {
-    const next = { ...(override ?? {}), ...patch };
-    for (const k of Object.keys(next) as (keyof typeof next)[]) if (next[k] === undefined) delete next[k];
-    save.mutate(Object.keys(next).length ? next : null);
-  };
-  return (
-    <tr>
-      <td>
-        <strong>{c.id}</strong>{' '}
-        <span className="muted small">{own ? 'project command (from a request)' : c.paletteId}</span>
-        <div className="muted small">{c.description}</div>
-        <Argv argv={c.exec} />
-        {own && (
-          <ConfirmButton
-            label="Remove"
-            confirm={`Remove ${c.id} from the project?`}
-            disabled={locked || remove.isPending}
-            onConfirm={() => remove.mutate()}
-          />
-        )}
-        <ErrorText error={save.error ?? remove.error} />
-      </td>
-      <td>
-        <PolicyChip decision={c.policy.decision} reason={c.policy.reason} />
-      </td>
-      <td>
-        <select
-          id={`approval-${c.id}`}
-          aria-label={`Approval for ${c.id}`}
-          value={override?.approval ?? ''}
-          disabled={locked || save.isPending}
-          onChange={(e) => update({ approval: (e.target.value || undefined) as never })}
-        >
-          <option value="">{own ? 'As approved' : 'Palette default'}</option>
-          <option value="auto">Run without asking</option>
-          <option value="ask">Ask every time</option>
-          <option value="deny">Never run</option>
-        </select>
-      </td>
-      <td>
-        <input
-          id={`enabled-${c.id}`}
-          type="checkbox"
-          aria-label={`Enable ${c.id}`}
-          checked={!override?.disabled}
-          disabled={locked || save.isPending}
-          onChange={(e) => update({ disabled: e.target.checked ? undefined : true })}
-        />
-      </td>
-    </tr>
-  );
-}
-
-function PalettesPanel({ project: p }: { project: ProjectView }) {
-  const qc = useQueryClient();
-  const library = useQuery({ queryKey: ['palettes'], queryFn: api.palettes });
-  const updates = useQuery({ queryKey: ['updates', p.id], queryFn: () => api.updates(p.id) });
-  const [choice, setChoice] = useState('');
-  const done = () => qc.invalidateQueries();
-  const install = useMutation({
-    mutationFn: (ref: { id: string; version: string }) => api.install(p.id, ref),
-    onSuccess: () => setChoice(''),
-    onSettled: done,
-  });
-  const uninstall = useMutation({ mutationFn: (paletteId: string) => api.uninstall(p.id, paletteId), onSettled: done });
-  const locked = p.configDrift !== 'none';
-  const find = (id: string, version: string) => library.data?.find((s) => s.palette.id === id && s.palette.version === version);
-  const chosen = choice ? library.data?.find((s) => `${s.palette.id}@${s.palette.version}` === choice) : undefined;
-  const installedVersion = chosen ? p.config.palettes.find((r) => r.id === chosen.palette.id) : undefined;
-
-  const updateCount = updates.data?.length ?? 0;
-  return (
-    <FoldSection
-      id="palettes"
-      title="Palettes"
-      meta={`${p.config.palettes.length} installed${updateCount ? ` · ${updateCount} update${updateCount === 1 ? '' : 's'}` : ''}`}
-    >
-      {locked && <p className="muted">Review the change to project.json above before changing palettes.</p>}
-      {p.config.palettes.length > 0 && (
-        <ul className="installed">
-          {p.config.palettes.map((r) => (
-            <li key={r.id}>
-              <span>
-                <strong>{find(r.id, r.version)?.palette.name ?? r.id}</strong>{' '}
-                <code className="muted">
-                  {r.id}@{r.version}
-                </code>{' '}
-                {updates.data
-                  ?.filter((u) => u.paletteId === r.id)
-                  .map((u) => (
-                    <Chip key={u.available} tone="warn" title={`Available from ${u.from}`}>
-                      {u.available} available{u.from === 'library' ? '' : ` in ${u.from}`}
-                    </Chip>
-                  ))}
-              </span>
-              <ConfirmButton
-                label="Uninstall"
-                confirm="Remove its commands from this project?"
-                tone="secondary"
-                disabled={locked || uninstall.isPending}
-                onConfirm={() => uninstall.mutate(r.id)}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="row wrap-row">
-        <select id="install-palette" aria-label="Palette to install" value={choice} onChange={(e) => setChoice(e.target.value)} disabled={locked}>
-          <option value="">Install a palette…</option>
-          {library.data
-            ?.filter((s) => !p.config.palettes.some((r) => r.id === s.palette.id && r.version === s.palette.version))
-            .map((s) => (
-              <option key={`${s.palette.id}@${s.palette.version}`} value={`${s.palette.id}@${s.palette.version}`}>
-                {p.stack.suggestedPalettes.includes(s.palette.id) ? '★ ' : ''}
-                {s.palette.name} ({s.palette.id}@{s.palette.version})
-              </option>
-            ))}
-        </select>
-        {p.stack.suggestedPalettes.length > 0 && <span className="muted small">★ fits this project's stack</span>}
-      </div>
-      {chosen && (
-        <InstallPreview
-          palette={chosen}
-          previous={installedVersion ? find(installedVersion.id, installedVersion.version) : undefined}
-          pending={install.isPending}
-          onInstall={() => install.mutate({ id: chosen.palette.id, version: chosen.palette.version })}
-        />
-      )}
-      <ErrorText error={install.error ?? uninstall.error} />
-    </FoldSection>
-  );
-}
-
-/** What the user approves by installing: every command, or for an update only what changed. */
-function InstallPreview({
-  palette: s,
-  previous,
-  pending,
-  onInstall,
-}: {
-  palette: StoredPalette;
-  previous: StoredPalette | undefined;
-  pending: boolean;
-  onInstall: () => void;
-}) {
-  const diff = diffPalettes(previous?.palette ?? null, s.palette);
-  const show = previous
-    ? s.palette.commands.filter((c) => diff.added.includes(c.id) || diff.changed.some((x) => x.id === c.id))
-    : s.palette.commands;
-  return (
-    <div className="preview">
-      <p>
-        {previous ? (
-          <>
-            Update from {previous.palette.version} to {s.palette.version}: {diff.added.length} new, {diff.changed.length} changed,{' '}
-            {diff.removed.length} removed.
-          </>
-        ) : (
-          s.palette.description || `${s.palette.commands.length} commands`
-        )}
-      </p>
-      <ul className="command-preview">
-        {show.map((c) => {
-          const change = diff.changed.find((x) => x.id === c.id);
-          return (
-            <li key={c.id}>
-              <span className="row">
-                <strong>{c.id}</strong>
-                <Chip tone={c.approval === 'auto' ? 'ok' : c.approval === 'ask' ? 'warn' : 'bad'}>{c.approval}</Chip>
-                {change?.needsReapproval && <Chip tone="warn">changed: {change.fields.join(', ')}</Chip>}
-              </span>
-              <Argv argv={c.exec} />
-            </li>
-          );
-        })}
-      </ul>
-      <button type="button" className="primary" disabled={pending} onClick={onInstall}>
-        {previous ? 'Approve update' : 'Install these commands'}
-      </button>
-    </div>
-  );
-}
-
 const decisionTone: Record<CommandRun['decision'], string> = {
   auto: 'ok',
   approved: 'ok',
@@ -477,36 +215,6 @@ function ClaudeLoginPanel({ project: p }: { project: ProjectView }) {
         <a href="#/settings">Settings</a>
       </p>
       <ErrorText error={set.error} />
-    </FoldSection>
-  );
-}
-
-function RequestHistory({ projectId }: { projectId: string }) {
-  const requests = useQuery({ queryKey: ['requests', projectId], queryFn: () => api.projectRequests(projectId) });
-  if (!requests.data?.length) return null;
-  const pending = requests.data.filter((r) => r.status === 'pending').length;
-  return (
-    <FoldSection id="requests" title="Command requests" meta={pending ? `${pending} pending` : String(requests.data.length)} attention={pending > 0}>
-      <p className="muted small">Commands Claude asked for that no palette offered.</p>
-      <ul className="library">
-        {requests.data.map((r) => (
-          <li key={r.id}>
-            <div>
-              <strong>{r.proposed.id}</strong> <RequestStatus status={r.status} />{' '}
-              <span className="muted small">{time(r.createdAt)}</span>
-              <div className="small">{r.reason}</div>
-              <Argv argv={r.preview} />
-              {r.approved && JSON.stringify(r.approved.exec) !== JSON.stringify(r.proposed.exec) && (
-                <div className="small">
-                  <span className="muted">Approved as</span> <Argv argv={r.approved.exec} />
-                </div>
-              )}
-              {r.decisionNote && <div className="muted small">Your reason: {r.decisionNote}</div>}
-            </div>
-          </li>
-        ))}
-      </ul>
-      <ErrorText error={requests.error} />
     </FoldSection>
   );
 }

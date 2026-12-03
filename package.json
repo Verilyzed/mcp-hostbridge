@@ -21,7 +21,9 @@
     "phase3:check": "tsx scripts/phase3-check.ts",
     "phase4:check": "tsx scripts/phase4-check.ts",
     "phase6:check": "tsx scripts/phase6-check.ts",
-    "phase7:check": "tsx scripts/phase7-check.ts"
+    "phase7:check": "tsx scripts/phase7-check.ts",
+    "spike:flutter-keys": "tsx scripts/spike-flutter-keys.ts",
+    "phase8:check": "tsx scripts/phase8-check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.19.0",
