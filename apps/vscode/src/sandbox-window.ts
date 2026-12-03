@@ -1,4 +1,4 @@
-import { credentialBridgeName, GUEST_CLAUDE_COMMAND, VSCODE_CREDENTIAL_BRIDGES, WORKSPACE_GUEST_PATH, type WorktreeLookup } from '@hostbridge/core';
+import { credentialBridgeName, GUEST_CLAUDE_COMMAND, VSCODE_CREDENTIAL_BRIDGES, type WorktreeLookup } from '@hostbridge/core';
 import * as vscode from 'vscode';
 import type { HostBridgeClient } from './client';
 
@@ -22,7 +22,7 @@ export function openSandboxTerminal(found: WorktreeLookup): void {
   const terminal = vscode.window.createTerminal({
     name: `Claude · ${found.worktree.branch ?? found.projectName} (isolated)`,
     shellPath: GUEST_CLAUDE_COMMAND,
-    ...(folder ? { cwd: folder.with({ path: WORKSPACE_GUEST_PATH }) } : {}),
+    ...(folder ? { cwd: folder.with({ path: found.guestCwd }) } : {}),
     iconPath: new vscode.ThemeIcon('lock'),
   });
   terminal.show();

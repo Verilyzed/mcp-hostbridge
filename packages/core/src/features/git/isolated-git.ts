@@ -1,7 +1,7 @@
 import { errors, type DomainError } from '../../domain/errors';
 import type { Project } from '../../domain/project';
 import { err, ok, type Result } from '../../domain/result';
-import { type ExecOpts, type GitState, type Sandbox, WORKSPACE_GUEST_PATH } from '../../domain/sandbox';
+import { type ExecOpts, type GitState, type Sandbox, WORKSPACE_GUEST_PATH as WORKSPACE_ROOT } from '../../domain/sandbox';
 import type { Worktree } from '../../domain/worktree';
 import type { WorktreeInspection } from '../../ports/git';
 import {
@@ -14,8 +14,10 @@ import {
   type RefUpdate,
   type SandboxGitStatus,
   seedArgv,
+  seedWorktreeArgv,
   statusArgv,
 } from '../../sandbox/guest-git';
+import { hasOwnClone, SHARED_REPO_PATH } from '../../sandbox/workspace';
 import type { CoreDeps } from '../../usecases/deps';
 import { resolveBranchStart } from '../../usecases/shared';
 import type { FeatureScope } from '../host-feature';
@@ -28,8 +30,6 @@ import { afterwards, type FetchResult, type PushResult, recordGitState, REMOTE, 
  * sandbox prints is untrusted. See "Isolated mode" in docs/design.md.
  */
 
-const WS = WORKSPACE_GUEST_PATH;
-
 /** HostBridge's own refs for a worktree in the host repository (never a branch or remote). */
 export const hostbridgeRefPrefix = (worktreeId: string) => `refs/hostbridge/${worktreeId}/`;
 
@@ -39,11 +39,12 @@ async function syncedHostRefs(deps: CoreDeps, repo: string) {
   return [...remotes, ...tags].filter((r) => isSyncedRef(r.ref));
 }
 
-/** Talks to one isolated sandbox's clone. */
+/** Talks to one isolated sandbox's clone, as seen from one worktree folder (`ws`). */
 class SandboxClone {
   constructor(
     private readonly deps: CoreDeps,
     private readonly sandbox: Sandbox,
+    readonly ws: string,
   ) {}
 
   async user(): Promise<string> {
@@ -64,7 +65,7 @@ class SandboxClone {
 
   /** Writes a bundle of the branch's commits that are on no remote into `file` on the host. */
   async bundleOut(branch: string, file: string, maxBytes: number): Promise<void> {
-    const r = await this.deps.provider.exec(this.sandbox.ref, bundleOutArgv(WS, branch), {
+    const r = await this.deps.provider.exec(this.sandbox.ref, bundleOutArgv(this.ws, branch), {
       user: await this.user(),
       cwd: '/',
       stdoutFile: file,
@@ -76,14 +77,14 @@ class SandboxClone {
   }
 
   async status(branch: string, defaultBranch: string | null): Promise<SandboxGitStatus> {
-    const r = await this.deps.provider.exec(this.sandbox.ref, statusArgv(WS, branch, defaultBranch), {
+    const r = await this.deps.provider.exec(this.sandbox.ref, statusArgv(this.ws, branch, defaultBranch), {
       user: await this.user(),
       cwd: '/',
       timeoutMs: 60_000,
     });
     const status = parseSandboxGitStatus(r.stdout);
     if (!status) throw new Error(`the sandbox's git status could not be read${r.stderr.trim() ? `: ${r.stderr.trim().slice(-300)}` : ''}`);
-    if (!status.workspace) throw new Error(`${WS} in the sandbox has no git clone`);
+    if (!status.workspace) throw new Error(`${this.ws} in the sandbox has no git clone`);
     return status;
   }
 }
@@ -105,7 +106,7 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
     private readonly scope: FeatureScope,
   ) {
     if (!scope.sandbox) throw new Error('an isolated worktree needs its sandbox');
-    this.#clone = new SandboxClone(deps, scope.sandbox);
+    this.#clone = new SandboxClone(deps, scope.sandbox, scope.worktree.guestPath);
   }
 
   get #repo() {
@@ -182,7 +183,7 @@ export class IsolatedWorkspaceGit implements WorkspaceGit {
     const send = updates.flatMap((u) => ('sha' in u ? [u.ref] : []));
     await withTemp(this.deps, 'fetch', async (file) => {
       if (send.length) await this.deps.git.createBundle(this.#repo, file, send, exclude);
-      await this.#clone.run('git fetch', fetchInArgv(WS, updates, this.#branch), { stdinFile: file, timeoutMs: 15 * 60_000 });
+      await this.#clone.run('git fetch', fetchInArgv(this.#clone.ws, updates, this.#branch), { stdinFile: file, timeoutMs: 15 * 60_000 });
     });
     await this.#status();
     return updates.length;
@@ -227,10 +228,11 @@ function toGitState(deps: CoreDeps, s: SandboxGitStatus, branch: string): GitSta
 }
 
 /**
- * Seeds an isolated worktree's /workspace (provisioning step `workspace.seed`):
+ * Seeds an isolated worktree's folder (provisioning step `workspace.seed`):
  * the host's remote-tracking refs and tags, plus the branch or its base when
  * only local on the host, go in as one bundle; the sandbox checks out the
- * branch like `git worktree add` would. Idempotent.
+ * branch like `git worktree add` would, as a worktree of the sandbox's one clone (worktrees made before sandboxes
+ * could be shared have the clone itself in /workspace). Idempotent.
  */
 export async function seedWorkspace(deps: CoreDeps, project: Project, worktree: Worktree, sandbox: Sandbox): Promise<void> {
   const branch = worktree.branch;
@@ -241,13 +243,16 @@ export async function seedWorkspace(deps: CoreDeps, project: Project, worktree: 
   const synced = (await syncedHostRefs(deps, repo)).map((r) => r.ref);
   const { start, local } = await sandboxStart(deps, repo, worktree, synced);
   const identity = await deps.git.identity(repo);
-  const clone = new SandboxClone(deps, sandbox);
+  const clone = new SandboxClone(deps, sandbox, worktree.guestPath);
   await withTemp(deps, 'seed', async (file) => {
     if (!(await deps.git.createBundle(repo, file, [...synced, ...local], []))) {
       throw new Error('the repository has no commits to copy into the sandbox');
     }
-    await clone.run('workspace setup', prepareWorkspaceArgv(WS, await clone.user()), { user: 'root' });
-    await clone.run('git seed', seedArgv(WS, branch, start, identity), { stdinFile: file, timeoutMs: 15 * 60_000 });
+    await clone.run('workspace setup', prepareWorkspaceArgv(WORKSPACE_ROOT, await clone.user()), { user: 'root' });
+    const argv = hasOwnClone(worktree)
+      ? seedArgv(worktree.guestPath, branch, start, identity)
+      : seedWorktreeArgv(SHARED_REPO_PATH, worktree.guestPath, branch, start, identity);
+    await clone.run('git seed', argv, { stdinFile: file, timeoutMs: 15 * 60_000 });
   });
   await new IsolatedWorkspaceGit(deps, { project, worktree, sandbox }).state().catch(() => null);
 }

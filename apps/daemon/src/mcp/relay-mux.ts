@@ -5,7 +5,7 @@ import { type JSONRPCMessage, JSONRPCMessageSchema } from '@modelcontextprotocol
 /** One frame on the relay's stdio; see packages/guest/guest.js. */
 type Frame =
   | { t: 'hello'; v: number; pid: number; socket: string }
-  | { c: number; t: 'open' }
+  | { c: number; t: 'open'; cwd?: string }
   | { c: number; t: 'msg'; m: string }
   | { c: number; t: 'close' };
 
@@ -66,7 +66,7 @@ export class RelayMux {
 
   constructor(
     private readonly relay: LineProcess,
-    private readonly onConnection: (transport: RelayConnectionTransport) => void,
+    private readonly onConnection: (transport: RelayConnectionTransport, cwd: string | null) => void,
     private readonly onHello: (info: { pid: number }) => void = () => {},
   ) {
     relay.onLine((line) => this.#frame(line));
@@ -104,7 +104,8 @@ export class RelayMux {
       }
       const transport = new RelayConnectionTransport(this.relay, frame.c);
       this.#conns.set(frame.c, transport);
-      this.onConnection(transport);
+      // The cwd is the client's own claim; the supervisor decides what it is worth.
+      this.onConnection(transport, typeof frame.cwd === 'string' && frame.cwd.length <= 4096 ? frame.cwd : null);
     } else if (frame.t === 'msg' && typeof frame.m === 'string') {
       this.#conns.get(frame.c)?.receive(frame.m);
     } else if (frame.t === 'close') {

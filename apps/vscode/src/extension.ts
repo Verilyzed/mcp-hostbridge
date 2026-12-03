@@ -54,7 +54,7 @@ export function activate(context: vscode.ExtensionContext) {
   async function refresh() {
     const c = await connect().catch(() => null);
     const path = folderPath();
-    current = !c ? null : sshHost ? await c.lookupSshHost(sshHost).catch(() => null) : path ? await c.lookup(path).catch(() => null) : null;
+    current = !c ? null : sshHost ? await c.lookupSshHost(sshHost, vscode.workspace.workspaceFolders?.[0]?.uri.path).catch(() => null) : path ? await c.lookup(path).catch(() => null) : null;
     if (sshHost && current && !checkedBridge) {
       checkedBridge = true;
       // Normally already off (checked before opening); this catches windows opened some other way.

@@ -86,10 +86,11 @@ export class HostBridgeClient {
     }
   }
 
-  /** The worktree of a VS Code window that is connected to a sandbox over SSH. */
-  async lookupSshHost(sshHost: string): Promise<WorktreeLookup | null> {
+  /** The worktree of a VS Code window that is connected to a sandbox over SSH, by the folder it has open there. */
+  async lookupSshHost(sshHost: string, folder?: string): Promise<WorktreeLookup | null> {
     try {
-      return (await this.#call<WorktreeLookup>('GET', `/api/lookup?sshHost=${encodeURIComponent(sshHost)}`)).data;
+      const query = `sshHost=${encodeURIComponent(sshHost)}${folder ? `&folder=${encodeURIComponent(folder)}` : ''}`;
+      return (await this.#call<WorktreeLookup>('GET', `/api/lookup?${query}`)).data;
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) return null;
       throw e;

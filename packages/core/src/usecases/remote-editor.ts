@@ -1,8 +1,10 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
-import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { credentialBridgeName, sshForwardingProblems, VSCODE_CREDENTIAL_BRIDGES } from '../sandbox/ssh-policy';
 import type { CoreDeps } from './deps';
+import type { Project } from '../domain/project';
+import type { Sandbox } from '../domain/sandbox';
+import type { Worktree } from '../domain/worktree';
 import { sandboxOf } from './shared';
 import type { WorktreeLookup } from './worktrees';
 
@@ -56,32 +58,39 @@ export function remoteEditorUseCases(deps: CoreDeps) {
       return ok({
         worktreeId,
         sshHost,
-        folder: WORKSPACE_GUEST_PATH,
-        uri: `vscode://vscode-remote/${authority}${WORKSPACE_GUEST_PATH}?windowId=_blank`,
-        folderUri: `vscode-remote://${authority}${WORKSPACE_GUEST_PATH}`,
+        folder: wt.guestPath,
+        uri: `vscode://vscode-remote/${authority}${wt.guestPath}?windowId=_blank`,
+        folderUri: `vscode-remote://${authority}${wt.guestPath}`,
       });
     },
 
-    /** For the VS Code extension in a sandbox window: which worktree this ssh host belongs to. */
-    async findWorktreeBySshHost(sshHost: string): Promise<Result<WorktreeLookup, DomainError>> {
+    /**
+     * For the VS Code extension in a sandbox window: which worktree this ssh host
+     * belongs to. Worktrees sharing a sandbox share the host; `folder`, the folder
+     * the window has open in the sandbox, tells them apart.
+     */
+    async findWorktreeBySshHost(sshHost: string, folder?: string): Promise<Result<WorktreeLookup, DomainError>> {
       const editor = deps.editor;
       if (!editor) return err(errors.worktreeNotFound(sshHost));
+      const candidates: { wt: Worktree; project: Project; sandbox: Sandbox }[] = [];
       for (const project of await deps.projects.list()) {
         for (const wt of await deps.worktrees.listByProject(project.id)) {
           const sandbox = await sandboxOf(deps, wt);
-          if (!sandbox || editor.sshHost(sandbox.ref) !== sshHost) continue;
-          return ok({
-            projectId: project.id,
-            projectName: project.name,
-            worktree: { ...wt, sandbox },
-            sandboxStatus: await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const),
-            // The window's own terminals already run in the sandbox.
-            claudeArgv: null,
-            guestCwd: WORKSPACE_GUEST_PATH,
-          });
+          if (sandbox && editor.sshHost(sandbox.ref) === sshHost) candidates.push({ wt, project, sandbox });
         }
       }
-      return err(errors.worktreeNotFound(sshHost));
+      const inside = (w: Worktree) => folder !== undefined && (folder === w.guestPath || folder.startsWith(`${w.guestPath}/`));
+      const found = candidates.filter((c) => inside(c.wt)).sort((a, b) => b.wt.guestPath.length - a.wt.guestPath.length)[0] ?? candidates[0];
+      if (!found) return err(errors.worktreeNotFound(sshHost));
+      return ok({
+        projectId: found.project.id,
+        projectName: found.project.name,
+        worktree: { ...found.wt, sandbox: found.sandbox },
+        sandboxStatus: await deps.provider.status(found.sandbox.ref).catch(() => 'unknown' as const),
+        // The window's own terminals already run in the sandbox.
+        claudeArgv: null,
+        guestCwd: found.wt.guestPath,
+      });
     },
   };
 }

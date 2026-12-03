@@ -328,7 +328,13 @@ describe('hostbridge-claude: shared Claude login over the relay', () => {
   it('waits for a relay that comes up late (right after the sandbox started)', async () => {
     const late = join(env.dir, 'late.sock');
     const server = createServer((conn) => {
-      conn.on('data', () => conn.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { credential: { kind: 'oauth', secret: OAUTH } } })}\n`));
+      // The client says hello (its cwd) first, then asks; answer the request once.
+      let heard = '';
+      conn.on('data', (chunk) => {
+        heard += chunk;
+        if (!heard.includes('claudeCredential') || conn.writableEnded) return;
+        conn.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { credential: { kind: 'oauth', secret: OAUTH } } })}\n`);
+      });
     });
     setTimeout(() => server.listen(late), 400);
     try {

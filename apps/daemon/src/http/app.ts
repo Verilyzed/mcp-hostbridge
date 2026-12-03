@@ -261,10 +261,10 @@ export async function buildApp(opts: AppOptions) {
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   // For editors: by folder (local windows) or by ssh host (a VS Code window inside an isolated sandbox).
-  app.get<{ Querystring: { path?: string; sshHost?: string } }>('/api/lookup', async (req, reply) => {
-    const { path, sshHost } = req.query;
+  app.get<{ Querystring: { path?: string; sshHost?: string; folder?: string } }>('/api/lookup', async (req, reply) => {
+    const { path, sshHost, folder } = req.query;
     if (!path && !sshHost) return sendProblem(reply, 400, 'InvalidArguments', '"path" or "sshHost" is required');
-    const r = sshHost ? await uc.findWorktreeBySshHost(sshHost) : await uc.findWorktreeByPath(path ?? '');
+    const r = sshHost ? await uc.findWorktreeBySshHost(sshHost, folder) : await uc.findWorktreeByPath(path ?? '');
     return r.ok ? r.value : sendDomainError(reply, r.error);
   });
   app.get('/api/reconcile', async () => uc.reconcile());

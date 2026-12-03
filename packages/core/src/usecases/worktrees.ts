@@ -1,6 +1,8 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
-import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
+import { type Sandbox, WORKSPACE_GUEST_PATH } from '../domain/sandbox';
+import { guestPathFor, hasOwnClone, SHARED_REPO_PATH } from '../sandbox/workspace';
+import { unlinkWorktreeArgv } from '../sandbox/guest-git';
 import { claudeLaunchArgv } from '../sandbox/bootstrap';
 import type { WorktreeView } from '../domain/views';
 import type { Project } from '../domain/project';
@@ -110,6 +112,12 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
     return (await deps.runs.listByStatus(['running', 'awaiting-approval'])).filter((r) => r.worktreeId === worktreeId && !background.isRunning(r.id)).length;
   }
 
+  /** Another worktree lives in this one's sandbox. */
+  async function sharesSandbox(wt: Worktree): Promise<boolean> {
+    if (!wt.sandboxId) return false;
+    return (await deps.worktrees.listBySandbox(wt.sandboxId)).some((w) => w.id !== wt.id);
+  }
+
   /**
    * What deleting would lose. Mounted: the host folder's git. Isolated: the
    * sandbox's clone, which must be running to be checked. `error`: it could not
@@ -128,7 +136,10 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         return { inspection: null, error: 'the sandbox is stopped; start it to check for work that exists only there', registered: false };
       }
       try {
-        return { inspection: await workspaceGit(deps, { project, worktree: wt, sandbox }).inspect(), error: null, registered: false };
+        const inspection = await workspaceGit(deps, { project, worktree: wt, sandbox }).inspect();
+        // The sandbox stays for the others: what it holds besides this worktree is not lost.
+        const sharing = await sharesSandbox(wt);
+        return { inspection: sharing ? { ...inspection, sandboxOnly: null } : inspection, error: null, registered: false };
       } catch (e) {
         return { inspection: null, error: message(e), registered: false };
       }
@@ -160,7 +171,14 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
      * One click: a sandbox for a branch (new or existing). Mounted: a git worktree
      * on the host, shared at /workspace. Isolated: the sandbox's own clone, no host folder.
      */
-    async createWorktree(projectId: string, rawBranch: unknown, rawBase?: unknown, rawMode?: unknown): Promise<Result<Worktree, DomainError>> {
+    async createWorktree(
+      projectId: string,
+      rawBranch: unknown,
+      rawBase?: unknown,
+      rawMode?: unknown,
+      /** Join this sandbox instead of making a new one (isolated worktrees only, for now). */
+      rawSandboxId?: unknown,
+    ): Promise<Result<Worktree, DomainError>> {
       const branch = typeof rawBranch === 'string' ? rawBranch.trim() : '';
       const problem = branchNameProblem(branch);
       if (problem) return err(errors.invalidArguments([{ path: 'branch', message: problem }]));
@@ -170,10 +188,27 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       if (!repo || repo.topLevel !== project.hostPath) return err(errors.notAGitRepository(project.hostPath));
       const parsedMode = rawMode === undefined || rawMode === null ? null : WorkspaceMode.safeParse(rawMode);
       if (parsedMode && !parsedMode.success) return err(errors.invalidArguments([{ path: 'mode', message: 'must be mounted or isolated' }]));
-      const mode = parsedMode?.data ?? project.defaultMode;
+      let sandbox: Sandbox | null = null;
+      if (rawSandboxId !== undefined && rawSandboxId !== null) {
+        sandbox = typeof rawSandboxId === 'string' ? await deps.sandboxes.get(rawSandboxId) : null;
+        if (!sandbox || sandbox.projectId !== projectId) {
+          return err(errors.invalidArguments([{ path: 'sandboxId', message: 'no such sandbox in this project' }]));
+        }
+        if (parsedMode?.data && parsedMode.data !== sandbox.mode) {
+          return err(errors.invalidArguments([{ path: 'mode', message: `the sandbox is ${sandbox.mode}; a worktree takes its sandbox's mode` }]));
+        }
+        if (sandbox.mode !== 'isolated') {
+          return err(errors.invalidArguments([{ path: 'sandboxId', message: 'mounted sandboxes cannot be shared yet' }]));
+        }
+      }
+      const mode = sandbox?.mode ?? parsedMode?.data ?? project.defaultMode;
       const existing = await deps.worktrees.listByProject(projectId);
       const clash = existing.find((w) => w.branch === branch);
       if (clash) return err(errors.invalidArguments([{ path: 'branch', message: `a worktree for ${branch} already exists` }]));
+      const guestPath = guestPathFor(mode, branch);
+      if (sandbox && existing.some((w) => w.sandboxId === sandbox?.id && w.guestPath === guestPath)) {
+        return err(errors.invalidArguments([{ path: 'branch', message: `${guestPath} is already taken in this sandbox; use another branch name` }]));
+      }
       // Git allows a branch in one host folder only; an isolated clone is not a host folder.
       const checkedOut = mode === 'mounted' && (await deps.git.worktreeList(project.hostPath)).find((w) => w.branch === branch);
       if (checkedOut) {
@@ -211,8 +246,8 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         hostPath: mode === 'mounted' ? worktreeFolder(project.hostPath, branch) : null,
         gitCommonDir: mode === 'mounted' ? repo.commonDir : null,
         baseBranch,
-        sandboxId: null,
-        guestPath: WORKSPACE_GUEST_PATH,
+        sandboxId: sandbox?.id ?? null,
+        guestPath,
         git: null,
         state: 'creating',
         completedSteps: [],
@@ -325,8 +360,19 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
 
       await background.stopWorktreeCommands(worktreeId, 'stopped: the worktree was deleted');
       const deleting = await transition(deps, wt, 'deleting');
-      let step = 'sandbox.remove';
+      let step = 'workspace.unlink';
       try {
+        if (wt.mode === 'isolated' && !hasOwnClone(wt) && (await sharesSandbox(wt))) {
+          // The sandbox stays for the others: take this worktree's folder out of its clone.
+          step = 'workspace.unlink';
+          const sandbox = await sandboxOf(deps, wt);
+          if (sandbox && (await deps.provider.status(sandbox.ref)) === 'running') {
+            const user = sandbox.guestUser ?? undefined;
+            const r = await deps.provider.exec(sandbox.ref, unlinkWorktreeArgv(SHARED_REPO_PATH, wt.guestPath, WORKSPACE_GUEST_PATH), { cwd: '/', timeoutMs: 60_000, ...(user ? { user } : {}) });
+            if (r.exitCode !== 0) throw new Error(`removing ${wt.guestPath} exited with ${r.exitCode}: ${r.stderr.trim().slice(-200)}`);
+          }
+        }
+        step = 'sandbox.remove';
         await releaseSandbox(deps, wt);
         step = 'git.worktree-remove';
         if (registered && wt.hostPath) await deps.git.worktreeRemove(project.hostPath, wt.hostPath, { force: opts.discardChanges });
@@ -411,7 +457,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       } catch (e) {
         return err(toDomainError('sandbox.stop', e));
       }
-      deps.events.publish({ type: 'SandboxStopped', at: now(), projectId: wt.projectId, worktreeId });
+      deps.events.publish({ type: 'SandboxStopped', at: now(), projectId: wt.projectId, worktreeId, sandboxId: sandbox.id });
       return ok({ worktreeId });
     },
 
@@ -460,14 +506,14 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       const wt = await deps.worktrees.get(worktreeId);
       if (!wt) return err(errors.worktreeNotFound(worktreeId));
       const project = await deps.projects.get(wt.projectId);
-      const { sandbox, status, claudeArgv } = await claudeTerminal(wt, WORKSPACE_GUEST_PATH);
+      const { sandbox, status, claudeArgv } = await claudeTerminal(wt, wt.guestPath);
       return ok({
         projectId: wt.projectId,
         projectName: project?.name ?? '',
         worktree: { ...wt, sandbox },
         sandboxStatus: status,
         claudeArgv,
-        guestCwd: WORKSPACE_GUEST_PATH,
+        guestCwd: wt.guestPath,
       });
     },
 

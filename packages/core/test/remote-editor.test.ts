@@ -31,9 +31,9 @@ describe('VS Code over SSH into isolated sandboxes', () => {
     expect(r.ok && r.value).toEqual({
       worktreeId,
       sshHost: host,
-      folder: '/workspace',
-      uri: `vscode://vscode-remote/ssh-remote+${host}/workspace?windowId=_blank`,
-      folderUri: `vscode-remote://ssh-remote+${host}/workspace`,
+      folder: '/workspace/feature-iso',
+      uri: `vscode://vscode-remote/ssh-remote+${host}/workspace/feature-iso?windowId=_blank`,
+      folderUri: `vscode-remote://ssh-remote+${host}/workspace/feature-iso`,
     });
   });
 
@@ -71,8 +71,27 @@ describe('VS Code over SSH into isolated sandboxes', () => {
   it('finds the worktree of a sandbox window by its ssh host', async () => {
     const { uc, worktreeId, host } = await isolated();
     const r = await uc.findWorktreeBySshHost(host);
-    expect(r.ok && r.value).toMatchObject({ worktree: { id: worktreeId, mode: 'isolated' }, guestCwd: '/workspace', claudeArgv: null });
+    expect(r.ok && r.value).toMatchObject({ worktree: { id: worktreeId, mode: 'isolated' }, guestCwd: '/workspace/feature-iso', claudeArgv: null });
     expect((await uc.findWorktreeBySshHost('nope@orb')).ok).toBe(false);
+  });
+
+  it('tells the worktrees of a shared sandbox apart by the folder the window has open', async () => {
+    const h = await isolated();
+    const sandboxId = (await h.deps.worktrees.get(h.worktreeId))?.sandboxId ?? '';
+    const joined = await h.uc.createWorktree(h.projectId, 'feature/two', undefined, 'isolated', sandboxId);
+    if (!joined.ok) throw new Error(joined.error.message);
+    await h.tasks.idle();
+    const at = async (folder?: string) => {
+      const r = await h.uc.findWorktreeBySshHost(h.host, folder);
+      return r.ok ? { id: r.value.worktree.id, cwd: r.value.guestCwd } : null;
+    };
+    expect(await at('/workspace/feature-two')).toEqual({ id: joined.value.id, cwd: '/workspace/feature-two' });
+    expect(await at('/workspace/feature-iso/src')).toEqual({ id: h.worktreeId, cwd: '/workspace/feature-iso' });
+    // No folder (older extension): some worktree of the sandbox, not an error.
+    expect(await at()).not.toBeNull();
+    // Both open the same ssh host, each on its own folder.
+    const target = await h.uc.remoteEditor(joined.value.id);
+    expect(target.ok && target.value.folder).toBe('/workspace/feature-two');
   });
 });
 

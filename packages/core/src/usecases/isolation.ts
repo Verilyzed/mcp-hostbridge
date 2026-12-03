@@ -12,11 +12,12 @@ export async function runIsolationCheck(
 ): Promise<IsolationReport> {
   const projectId = worktree.projectId;
   const worktreeId = worktree.id;
-  const result = await deps.provider.exec(sandbox.ref, isolationProbeArgv(worktree.guestPath), {
+  const expectation = probeExpectation(worktree);
+  const result = await deps.provider.exec(sandbox.ref, isolationProbeArgv(expectation.workspace), {
     cwd: '/',
     timeoutMs: 30_000,
   });
-  const report = parseIsolationProbe(result.stdout, probeExpectation(worktree), deps.clock.now().toISOString());
+  const report = parseIsolationProbe(result.stdout, expectation, deps.clock.now().toISOString());
   if (result.exitCode !== 0) {
     report.ok = false;
     report.checks.unshift({

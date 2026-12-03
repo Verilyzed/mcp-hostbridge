@@ -32,7 +32,8 @@ export interface FakeProviderOptions {
   spawner?: ProcessSpawner;
   /** Maps sandbox argv to local argv for `spawner`. */
   mapSpawnArgv?: (argv: readonly string[]) => string[];
-  spawnEnv?: Record<string, string>;
+  /** Environment for `spawner`; a function gives each machine its own (e.g. its own relay socket). */
+  spawnEnv?: Record<string, string> | ((ref: SandboxRef) => Record<string, string>);
   /**
    * Answers `/bin/sh -c` scripts by name (e.g. `hb-git-status`); return
    * undefined to fall back to "recorded, exit 0". Lets tests and dev mode run
@@ -119,7 +120,7 @@ export class FakeSandboxProvider implements SandboxProvider {
     if (this.options.spawner) {
       return this.options.spawner.spawn(
         this.options.mapSpawnArgv ? this.options.mapSpawnArgv(argv) : argv,
-        this.options.spawnEnv ? { env: this.options.spawnEnv } : {},
+        this.options.spawnEnv ? { env: typeof this.options.spawnEnv === 'function' ? this.options.spawnEnv(ref) : this.options.spawnEnv } : {},
       );
     }
     return echoProcess();

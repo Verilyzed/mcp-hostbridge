@@ -208,11 +208,12 @@ export function commandUseCases(
       const worktree = await deps.worktrees.get(ctx.worktreeId);
       const { project, problems } = loaded;
       const isolated = !worktree || !hostCommandsAllowed(worktree);
+      const workspace = worktree?.guestPath ?? WORKSPACE_GUEST_PATH;
       const commands = isolated ? [] : loaded.commands;
       return ok({
         project: project.name,
         mode: worktree?.mode ?? 'mounted',
-        workspace: WORKSPACE_GUEST_PATH,
+        workspace,
         ...(isolated ? { hostCommands: HOST_COMMANDS_OFF } : {}),
         hostFeatures:
           "This sandbox has no git or GitHub credentials. Use the host feature tools instead: git_fetch and git_push for this worktree's branch, pr_create / pr_view / pr_checks / pr_comment for its pull request. They run on the user's Mac with the user's login; some wait for approval.",
@@ -222,7 +223,7 @@ export function commandUseCases(
         commandTools: !isolated && project.config.mcp.commandTools,
         problems,
         howToChange:
-          'Edit .hostbridge/project.json in /workspace to propose changes; they apply only after the user accepts them in HostBridge.',
+          `Edit .hostbridge/project.json in ${workspace} to propose changes; they apply only after the user accepts them in HostBridge.`,
       });
     },
 

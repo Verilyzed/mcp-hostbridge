@@ -70,7 +70,8 @@ describe('agent channel', () => {
     if (!added.ok) throw new Error(added.error.message);
     const worktreeId = added.value.worktrees[0]?.id ?? '';
     const before = h.provider.scripts.filter((s) => s.name === 'hb-install-guest').length;
-    const opened = await h.uc.openAgentChannel(worktreeId);
+    const sandboxId = (await h.deps.worktrees.get(worktreeId))?.sandboxId ?? '';
+    const opened = await h.uc.openAgentChannel(sandboxId);
     expect(opened.ok).toBe(true);
     const installs = h.provider.scripts.filter((s) => s.name === 'hb-install-guest');
     expect(installs.length).toBe(before + 1);

@@ -78,10 +78,87 @@ export function seedArgv(
   return ['/bin/sh', '-c', SEED, 'hb-git-seed', workspace, branch, start.how, ref, identity.name, identity.email];
 }
 
+const SEED_WORKTREE = `
+set -eu
+repo="$1"; wt="$2"; branch="$3"; how="$4"; start="$5"; name="$6"; email="$7"
+export GIT_TERMINAL_PROMPT=0
+if [ -e "$wt/.git" ] && [ "$(git -C "$wt" symbolic-ref -q --short HEAD || true)" = "$branch" ] && git -C "$wt" rev-parse -q --verify HEAD >/dev/null; then
+  cat >/dev/null
+  echo "seed=already"
+  exit 0
+fi
+tmp=$(mktemp /tmp/hb-seed.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+mkdir -p "$repo"
+[ -e "$repo/.git" ] || git -c init.defaultBranch=hostbridge-unborn init -q "$repo"
+cd "$repo"
+if [ -n "$name" ]; then git config user.name "$name"; fi
+if [ -n "$email" ]; then git config user.email "$email"; fi
+git config remote.origin.url ${SANDBOX_ORIGIN_URL}
+git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+if [ -s "$tmp" ]; then
+  # Mirrors are replaced; local branches only added: another worktree may have one checked out.
+  git fetch -q --no-tags --no-write-fetch-head "$tmp" '+refs/remotes/*:refs/remotes/*' '+refs/tags/*:refs/tags/*' '+refs/heads/*:refs/hostbridge-seed/*'
+  git for-each-ref --format='%(refname)' refs/hostbridge-seed | while read -r r; do
+    b=\${r#refs/hostbridge-seed/}
+    git rev-parse -q --verify "refs/heads/$b" >/dev/null || git update-ref "refs/heads/$b" "$r"
+    git update-ref -d "$r"
+  done
+fi
+git worktree prune
+if git rev-parse -q --verify "refs/heads/$branch" >/dev/null; then how=existing; fi
+case "$how" in
+  existing) git worktree add -q "$wt" "$branch" ;;
+  track) git worktree add -q --track -b "$branch" "$wt" "$start" ;;
+  new) git worktree add -q --no-track -b "$branch" "$wt" "$start" ;;
+  *) echo "unknown start $how" >&2; exit 2 ;;
+esac
+if [ "$how" = existing ] && git rev-parse -q --verify "refs/remotes/origin/$branch" >/dev/null; then
+  git branch -q --set-upstream-to="origin/$branch" "$branch"
+fi
+echo "seed=done"
+`;
+
+/**
+ * Runs as the sandbox's user with the seed bundle on stdin: the sandbox's one
+ * clone at `repo` (created on first use, with the host's remote-tracking refs and
+ * tags, and the branch or its base if local on the host), then `git worktree add`
+ * of the branch at `worktree`. Idempotent; later worktrees of the same sandbox reuse the clone.
+ */
+export function seedWorktreeArgv(
+  repo: string,
+  worktree: string,
+  branch: string,
+  start: BranchStart,
+  identity: { name: string; email: string },
+): string[] {
+  const ref = start.how === 'existing' ? '' : start.ref;
+  return ['/bin/sh', '-c', SEED_WORKTREE, 'hb-git-seed', repo, worktree, branch, start.how, ref, identity.name, identity.email];
+}
+
+const UNLINK = `
+set -eu
+root="$3"
+case "$2" in
+  "$root"/.repo|"$root"/.repo/*) echo "not a worktree folder: $2" >&2; exit 2 ;;
+  "$root"/?*) ;;
+  *) echo "not a worktree folder: $2" >&2; exit 2 ;;
+esac
+cd "$1"
+git worktree remove --force "$2" 2>/dev/null || { rm -rf -- "$2"; git worktree prune; }
+echo "unlink=done"
+`;
+
+/** Runs as the sandbox's user: removes one worktree folder (below `root`, never the clone) of the shared clone; its branch stays. */
+export function unlinkWorktreeArgv(repo: string, worktree: string, root: string): string[] {
+  return ['/bin/sh', '-c', UNLINK, 'hb-git-unlink', repo, worktree, root];
+}
+
 const STATUS = `
 set -u
 echo "status=v1"
-if ! cd "$1" 2>/dev/null || [ ! -d .git ]; then echo "workspace=missing"; echo "end=v1"; exit 0; fi
+if ! cd "$1" 2>/dev/null || [ ! -e .git ]; then echo "workspace=missing"; echo "end=v1"; exit 0; fi
 b="$2"; main="$3"
 export GIT_OPTIONAL_LOCKS=0
 echo "workspace=ok"

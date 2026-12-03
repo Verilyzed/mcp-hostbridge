@@ -1,6 +1,6 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
-import { type Sandbox, type SandboxRef, type SandboxSpec, WORKSPACE_GUEST_PATH } from '../domain/sandbox';
+import type { Sandbox, SandboxRef, SandboxSpec } from '../domain/sandbox';
 import type { ProvisionStep, Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
@@ -71,7 +71,7 @@ export function provisionWorktree(deps: CoreDeps) {
         });
       }
       if (worktree.sandboxId !== sandbox.id) {
-        worktree = { ...worktree, sandboxId: sandbox.id, guestPath: WORKSPACE_GUEST_PATH };
+        worktree = { ...worktree, sandboxId: sandbox.id };
         await deps.worktrees.save(worktree);
       }
       await done(step);
@@ -94,7 +94,8 @@ export function provisionWorktree(deps: CoreDeps) {
 
       // 4. bootstrap: Node, Claude Code, guest agent, MCP registration (only inside a proven-isolated sandbox)
       step = 'sandbox.bootstrap';
-      if (deps.settings.guestAgent !== null) {
+      // A sandbox another worktree already set up is not set up again.
+      if (deps.settings.guestAgent !== null && sandbox.guestUser === null) {
         const guestUser = await bootstrap(deps, sandbox.ref, deps.settings.guestAgent, project.stack.aptPackages);
         sandbox = { ...sandbox, isolation: report, guestUser };
         await deps.sandboxes.update(sandbox.id, { guestUser });

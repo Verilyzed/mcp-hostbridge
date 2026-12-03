@@ -56,12 +56,12 @@ export async function gitFixture() {
     projectId: added.value.id,
     git,
     commit,
-    /** The local folder that is this worktree's sandbox /workspace. */
+    /** The local folder that is this worktree's folder in its sandbox. */
     async workspace(worktreeId: string) {
       const wt = await ctx.deps.worktrees.get(worktreeId);
       const sandbox = wt?.sandboxId ? await ctx.deps.sandboxes.get(wt.sandboxId) : null;
-      if (!sandbox) throw new Error('no sandbox');
-      return join(sandboxes, sandbox.ref.id);
+      if (!wt || !sandbox) throw new Error('no sandbox');
+      return join(sandboxes, sandbox.ref.id, wt.guestPath.slice('/workspace'.length));
     },
     /** Someone else pushes a commit (and optionally a tag) to origin from their own clone. */
     otherPushes(branch: string, file: string, tag?: string) {

@@ -5,7 +5,10 @@
 //   relay        Started by the HostBridge daemon via `orbctl run`. Its stdin/stdout
 //                is the only channel to the host. Listens on a Unix socket in the
 //                user's home and multiplexes every connection over stdio as JSON lines:
-//                {"c":<conn>,"t":"open"|"msg"|"close","m":<one JSON-RPC message>}
+//                {"c":<conn>,"t":"open"|"msg"|"close","m":<one JSON-RPC message>,"cwd":<on open, if announced>}
+//                A client's first line may be {"hostbridge":"hello","cwd":<its working directory>};
+//                the relay then puts the cwd on the connection's `open` frame, which is how the
+//                host knows which worktree of a shared sandbox the client works in.
 //   mcp          The stdio MCP server registered with Claude Code. Pipes stdio to the relay socket.
 //   claude [args]  `hostbridge-claude`, and `claude` itself (a wrapper that comes first in
 //                PATH): asks the host for the shared Claude login over the relay socket, then
@@ -40,6 +43,21 @@ function lines(stream, onLine) {
   });
 }
 
+/** What a client says first: where it works (`HB_CWD` overrides it, for tests that cannot run in /workspace). */
+const helloLine = () => `${JSON.stringify({ hostbridge: 'hello', cwd: process.env.HB_CWD || process.cwd() })}\n`;
+
+/** The announced cwd of a hello line; null for a malformed one; undefined if the line is no hello. */
+function helloCwd(line) {
+  let m;
+  try {
+    m = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!m || m.hostbridge !== 'hello') return undefined;
+  return typeof m.cwd === 'string' && m.cwd.length > 0 && m.cwd.length <= 4096 ? m.cwd : null;
+}
+
 function fail(message) {
   // One line on stderr: the daemon shows the last line as the reason.
   process.stderr.write(`hostbridge relay: ${message}\n`);
@@ -61,10 +79,22 @@ function relay() {
   const server = net.createServer((socket) => {
     const c = ++next;
     conns.set(c, socket);
-    send({ c, t: 'open' });
-    lines(socket, (m) => send({ c, t: 'msg', m }));
+    // The connection is announced with its first line, so that it can carry the client's cwd.
+    let opened = false;
+    const open = (cwd) => {
+      opened = true;
+      send(cwd ? { c, t: 'open', cwd } : { c, t: 'open' });
+    };
+    lines(socket, (m) => {
+      if (!opened) {
+        const cwd = helloCwd(m);
+        open(cwd);
+        if (cwd !== undefined) return;
+      }
+      send({ c, t: 'msg', m });
+    });
     const closed = () => {
-      if (conns.delete(c)) send({ c, t: 'close' });
+      if (conns.delete(c) && opened) send({ c, t: 'close' });
     };
     socket.on('close', closed);
     socket.on('error', closed);
@@ -122,6 +152,7 @@ function mcp() {
     process.stderr.write(`${message}\n`);
     process.exit(1);
   });
+  socket.write(helloLine());
   process.stdin.pipe(socket);
   socket.pipe(process.stdout);
   socket.on('close', () => process.exit(0));
@@ -255,6 +286,7 @@ function claude(args) {
     });
     socket.on('connect', () => {
       connected = true;
+      socket.write(helloLine());
       socket.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: CREDENTIAL_METHOD })}\n`);
     });
     socket.on('close', () => {
@@ -291,6 +323,7 @@ function call(tool, argsJson) {
     process.exit(1);
   });
   const write = (msg) => socket.write(`${JSON.stringify(msg)}\n`);
+  socket.write(helloLine());
   write({
     jsonrpc: '2.0',
     id: 1,

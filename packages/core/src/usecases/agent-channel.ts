@@ -5,35 +5,65 @@ import { installGuestArgv, relayArgv } from '../sandbox/bootstrap';
 import type { AgentContext } from './commands';
 import type { CoreDeps } from './deps';
 import { sandboxOf } from './shared';
+import type { Sandbox } from '../domain/sandbox';
+import type { Worktree } from '../domain/worktree';
 
-export interface AgentTarget extends AgentContext {
+/** A sandbox that gets a relay, and the worktrees whose agents talk through it. */
+export interface AgentTarget {
+  sandboxId: string;
+  projectId: string;
   sandboxName: string;
+  worktreeIds: string[];
 }
 
+/**
+ * The relay is one per sandbox: its worktrees share it, and each connection says
+ * where it works (its cwd), which picks the worktree it acts for. That claim comes
+ * from inside the sandbox, which is one trust domain (see "Shared sandboxes" in
+ * docs/design.md): the worst a lying agent gets is another worktree of its own sandbox.
+ */
 export function agentChannelUseCases(deps: CoreDeps) {
+  /** The ready worktrees of a sandbox that is isolated and bootstrapped. */
+  async function readyWorktrees(sandbox: Sandbox) {
+    if (!sandbox.isolation?.ok || !sandbox.guestUser) return [];
+    return (await deps.worktrees.listBySandbox(sandbox.id)).filter((w) => w.state === 'ready');
+  }
+
   return {
-    /** Worktrees whose sandbox is ready, isolated and bootstrapped: they get a relay. */
+    /** Sandboxes with a ready worktree, isolated and bootstrapped: they get a relay. */
     async listAgentTargets(): Promise<AgentTarget[]> {
-      const targets: AgentTarget[] = [];
+      const bySandbox = new Map<string, AgentTarget>();
       for (const wt of await deps.worktrees.listByState(['ready'])) {
         const sandbox = await sandboxOf(deps, wt);
-        if (sandbox?.isolation?.ok && sandbox.guestUser) {
-          targets.push({ projectId: wt.projectId, worktreeId: wt.id, sandboxName: sandbox.ref.name });
-        }
+        if (!sandbox?.isolation?.ok || !sandbox.guestUser) continue;
+        const target = bySandbox.get(sandbox.id) ?? { sandboxId: sandbox.id, projectId: wt.projectId, sandboxName: sandbox.ref.name, worktreeIds: [] };
+        target.worktreeIds.push(wt.id);
+        bySandbox.set(sandbox.id, target);
       }
-      return targets;
+      return [...bySandbox.values()];
     },
 
     /**
-     * Starts the relay inside the worktree's sandbox. Everything that arrives on
-     * this channel acts for exactly this project and worktree.
+     * Which worktree of the sandbox an agent works for: the one whose folder holds
+     * `cwd`. Without a usable cwd only a sandbox with a single worktree answers
+     * (`anyOf`: any worktree will do, for what is the same for the whole project).
      */
-    async openAgentChannel(worktreeId: string): Promise<Result<LineProcess, DomainError>> {
-      const wt = await deps.worktrees.get(worktreeId);
-      if (!wt) return err(errors.worktreeNotFound(worktreeId));
-      if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
-      const sandbox = await sandboxOf(deps, wt);
-      if (!sandbox?.isolation?.ok || !sandbox.guestUser) return err(errors.worktreeNotFound(worktreeId));
+    async resolveAgentWorktree(sandboxId: string, cwd: string | null, anyOf = false): Promise<AgentContext | null> {
+      const sandbox = await deps.sandboxes.get(sandboxId);
+      if (!sandbox) return null;
+      const worktrees = await readyWorktrees(sandbox);
+      const inside = (w: Worktree) => cwd !== null && (cwd === w.guestPath || cwd.startsWith(`${w.guestPath}/`));
+      const match = worktrees.filter(inside).sort((a, b) => b.guestPath.length - a.guestPath.length)[0];
+      const pick = match ?? (worktrees.length === 1 || (anyOf && worktrees.length > 0) ? worktrees[0] : undefined);
+      return pick ? { projectId: pick.projectId, worktreeId: pick.id } : null;
+    },
+
+    /** Starts the relay inside a sandbox; what arrives on it acts for the worktree its cwd names. */
+    async openAgentChannel(sandboxId: string): Promise<Result<LineProcess, DomainError>> {
+      const sandbox = await deps.sandboxes.get(sandboxId);
+      if (!sandbox) return err(errors.worktreeNotFound(sandboxId));
+      const ready = await readyWorktrees(sandbox);
+      if (ready.length === 0 || !sandbox.guestUser) return err(errors.worktreeNotFound(sandboxId));
       if ((await deps.provider.status(sandbox.ref)) !== 'running') return err(errors.sandboxNotRunning(sandbox.ref.name));
       if (deps.settings.guestAgent !== null) {
         // Keep the guest agent and its wrappers current (sandboxes made by older versions).

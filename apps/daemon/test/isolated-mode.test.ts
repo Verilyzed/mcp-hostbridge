@@ -42,7 +42,7 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     expect(wt).toMatchObject({ mode: 'isolated', hostPath: null, gitCommonDir: null, state: 'ready', lastError: null });
     expect(wt?.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap', 'workspace.seed']);
     const sandbox = wt?.sandboxId ? await ctx.deps.sandboxes.get(wt.sandboxId) : null;
-    expect(wt).toMatchObject({ guestPath: '/workspace', sandboxId: sandbox?.id });
+    expect(wt).toMatchObject({ guestPath: '/workspace/feature-iso', sandboxId: sandbox?.id });
     expect(sandbox).toMatchObject({ mode: 'isolated', keep: false });
     expect(ctx.provider.machines.get(sandbox?.ref.id ?? '')?.mounts).toEqual([]);
     expect(sandbox?.isolation?.checks.find((c) => c.id === 'no-host-folders')?.ok).toBe(true);
