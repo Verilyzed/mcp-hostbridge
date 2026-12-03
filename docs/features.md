@@ -67,5 +67,6 @@ A short list of what HostBridge can do. Details are in [design.md](design.md).
 
 ## Planned
 
-- Dev tools in sandboxes: project toolchains installed automatically, templates for fast new sandboxes (phase 9).
-- Docker as a second sandbox provider (phase 10).
+- Shared sandboxes: several worktrees in one sandbox, set up once by hand, chosen when creating a worktree; the project page becomes tabs (Worktrees, Sandboxes, Commands, Audit log, Settings); stopping a shared sandbox warns about the other worktrees it stops (phase 9).
+- Dev tools in sandboxes: project toolchains installed automatically, templates for fast new sandboxes (phase 10).
+- Docker as a second sandbox provider (phase 11).

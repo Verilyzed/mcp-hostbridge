@@ -79,7 +79,7 @@ The VM sees the project folder and one network endpoint (the MCP server); all ho
 
 - **Web UI** — manage projects, VMs, palettes, approvals and the audit log.
 - **Daemon** — Fastify API with live updates (SSE), MCP server, command runner, SQLite store.
-- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 10; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
+- **VM provider** — a TypeScript interface; v1 implements it with OrbStack's `orbctl` CLI. Docker follows in phase 11; other providers (Lima, UTM, cloud VMs) can plug in behind the same interface later.
 - **VS Code extension** — asks the daemon which VM belongs to the open folder and opens a terminal into it.
 
 ## Internal architecture
@@ -172,7 +172,7 @@ In mounted mode only the project folder is shared between host and VM; the agent
 1. The user adds a project and picks its folder in the web app.
 2. HostBridge detects the stack (package.json, pyproject, Gradle, Xcode project, devcontainer.json) and proposes a VM image, setup script and matching palettes.
 3. The OrbStack provider creates the VM and mounts *only* that folder at a fixed path, e.g. `/workspace`.
-4. A bootstrap script (run only after isolation is proven) installs Node, Claude Code from Anthropic's signed apt repository (key fingerprint pinned), the HostBridge guest agent, and the apt packages stack detection suggested (phase 9 adds the project's own toolchains, see *Dev tools in sandboxes*), then registers the `hostbridge` MCP server for the VM's default user (`claude mcp add --scope user hostbridge -- hostbridge-mcp`).
+4. A bootstrap script (run only after isolation is proven) installs Node, Claude Code from Anthropic's signed apt repository (key fingerprint pinned), the HostBridge guest agent, and the apt packages stack detection suggested (phase 10 adds the project's own toolchains, see *Dev tools in sandboxes*), then registers the `hostbridge` MCP server for the VM's default user (`claude mcp add --scope user hostbridge -- hostbridge-mcp`).
 5. The user (or the VS Code button) opens a terminal in the VM with `claude` running in `/workspace`.
 6. Edits made by the agent appear on the host instantly; the host IDE, git and tooling see the same files.
 7. When the agent needs a host capability (build an iOS app, run `docker compose`, query a local DB), it calls an MCP tool; HostBridge checks the project's palettes and runs the command on the host.
@@ -296,7 +296,7 @@ The way in is the Claude terminal (web *Open Claude*, VS Code *Switch Worktree�
 - An isolated card shows a *Git* panel instead of the folder: `3 commits to push · 2 new on origin · 4 uncommitted`, with *Fetch*, *Push <branch>* and *Refresh*; the folded row shows the short form (`↑3 ↓2 ±4`). It has no *Open in VS Code*, and its facts say *Host commands: off*.
 - The delete dialog for an isolated worktree counts what lives only in the sandbox (changes, commits on no remote) and offers to push first. A stopped sandbox cannot be checked: start it from the dialog, or tick discard.
 
-**Not in phase 6:** VS Code over SSH, host features as a general concept, auto-approved pushes (all phase 7); the Docker provider (phase 10: its containers can reach services on the Mac's localhost, so it needs its own network design); an isolated main folder.
+**Not in phase 6:** VS Code over SSH, host features as a general concept, auto-approved pushes (all phase 7); the Docker provider (phase 11: its containers can reach services on the Mac's localhost, so it needs its own network design); an isolated main folder.
 
 ## Isolated mode follow-ups (phase 7)
 
@@ -471,7 +471,7 @@ A string param may take its allowed values from the project: `"valuesFrom": "mel
 
 **5. Content (HostBridge marketplace, first version)**
 
-- `flutter` 2.0.0: `flutter_doctor`, `flutter_devices`, `flutter_emulators`, `flutter_emulator_launch`, `flutter_pub_get`, `flutter_analyze`, **`flutter_test`** (unit and widget tests; optional test path, `--name` filter, coverage flag), `flutter_integration_test`, `flutter_build`, **`flutter_run`** and **`flutter_attach`** (background, `r`/`R`/`q`), `build_runner` (`dart run build_runner build --delete-conflicting-outputs`), `flutter_clean`. The description no longer sends tests to the sandbox (it has no Flutter until phase 9).
+- `flutter` 2.0.0: `flutter_doctor`, `flutter_devices`, `flutter_emulators`, `flutter_emulator_launch`, `flutter_pub_get`, `flutter_analyze`, **`flutter_test`** (unit and widget tests; optional test path, `--name` filter, coverage flag), `flutter_integration_test`, `flutter_build`, **`flutter_run`** and **`flutter_attach`** (background, `r`/`R`/`q`), `build_runner` (`dart run build_runner build --delete-conflicting-outputs`), `flutter_clean`. The description no longer sends tests to the sandbox (it has no Flutter until phase 10).
 - **`melos`** 1.0.0: `melos_bootstrap`, `melos_list`, `melos_run` (script from `melos-scripts`, `ask`), `melos_clean`.
 - `android-dev`, `ios-dev`, `docker-compose`, `browser-open`, `diagnostics`: moved over, reviewed; `docker compose logs -f` as a background command.
 - Stack detection suggests palettes from the marketplaces: `melos.yaml` or `melos:` in `pubspec.yaml` → `melos`; `pubspec.yaml` → `flutter`; and so on. Suggestions show in the Commands section with *Install*.
@@ -522,9 +522,138 @@ Nothing is in production yet, so there is no migration: `project.json` v1 files 
 
 - Whether `flutter_run` should pick the device itself when there is exactly one.
 
-## Dev tools in sandboxes (phase 9)
+## Shared sandboxes (phase 9)
 
-The agent builds and tests inside the sandbox in both modes (in isolated mode it is the only place code runs), so the sandbox needs the project's toolchains in the versions the project uses. Today the bootstrap installs only Node (for the guest agent), Claude Code and a few apt packages from stack detection. Phase 9 adds three layers; all of it runs inside the sandbox, never on the Mac.
+Until now a sandbox *is* a worktree's machine: created with it, deleted with it (`sandboxes.worktree_id` is unique). That is the safest default, but it makes every ticket pay for a fresh machine, and it leaves no place for a one-time setup that the user does by hand (a toolchain, a license, a simulator image, a warm cache). Phase 9 makes the sandbox a thing of its own that belongs to the **project**; worktrees live *in* a sandbox. One worktree per fresh sandbox stays the default.
+
+**Model**
+
+- `Sandbox` gets `projectId`, `name`, `mode` (`mounted | isolated`, fixed for life, like a worktree's today), `keep` (survives its last worktree) and its own `state`; it loses `worktreeId` and `git`.
+- `Worktree` gets `sandboxId` and `guestPath` (where it is inside the sandbox) and takes over `git` (the last known git state is per worktree, as the comment on `Sandbox.git` already admits).
+- A worktree may only join a sandbox of its own mode: the isolation probe expects something different for each (a mounted sandbox must find exactly its mounts, an isolated one none).
+- Provisioning splits in two. **Sandbox steps**, once per sandbox: `sandbox.create`, `sandbox.start`, `sandbox.verify`, `sandbox.bootstrap`. **Worktree steps**, per worktree: `git.worktree` (mounted) or `workspace.seed` (isolated), plus `workspace.link` (below). A worktree joining a ready sandbox runs only its own steps.
+- Migration: one SQL step turns each existing sandbox row into `project_id = worktree's project`, `mode = worktree's mode`, `keep = false`, and sets `worktrees.sandbox_id` from `worktree_id`. Nothing is lost; 1:1 is just the case with one worktree.
+
+**Where a worktree lives inside a shared sandbox**
+
+- **Isolated (first):** the sandbox keeps one clone at `/workspace/.repo` (seeded once by a bundle, like today). Each worktree is `git worktree add /workspace/<slug> <branch>` of that clone: objects are shared, so the second worktree seeds in seconds and is small. The bundle, `refs/hostbridge/<worktree>/` and push logic of *Isolated mode* keep working per branch; only the working directory changes from `/workspace` to the worktree's `guestPath`. Agents and terminals start in `/workspace/<slug>`.
+- **Mounted (second):** OrbStack mounts are fixed when the machine is created, and today each worktree has its own host folder mounted at `/workspace`. A shared mounted sandbox mounts one **per-sandbox parent folder** instead, `<project>.worktrees/<sandbox-slug>/`, at `/workspace`; worktrees of that sandbox are git worktrees below it (`<sandbox-slug>/<branch>`) and appear in the sandbox as they are created on the host. Sandboxes never share a parent folder, so one sandbox cannot see another's worktrees. Existing 1:1 mounted worktrees keep their layout (a one-worktree sandbox keeps mounting its folder at `/workspace` directly). Whether a parent-folder mount still passes the probe, and the main `.git` mount, are to be checked on the Mac.
+- `sandboxMounts`, `probeExpectation`, `hostCommandsAllowed` and the delete inspection in `packages/core/src/sandbox/workspace.ts` take the sandbox as well as the worktree; the 21 callers of `getByWorktree` move to `worktree.sandboxId`.
+
+**What sharing costs, said plainly (shown in the dialog and on the sandbox)**
+
+- **Worktrees of one sandbox are one trust domain.** The agent in one can read and change another's files, its git config and the shared clone. That is the point of sharing, and it is the only boundary that goes away: the sandbox still reaches the host through nothing but the relay, and still holds no credentials. Per-ticket isolation therefore means a *new sandbox*.
+- **MCP channels stay worktree-bound, but not as a security boundary between worktrees.** The relay still opens one socket per sandbox; the shim picks the worktree from its working directory, and the daemon checks that the folder belongs to a worktree of this sandbox. An agent in one worktree can pretend to be another, which gets it nothing it could not already do with the files, but the approval and the audit entry then name the wrong branch. Feature tools stay scoped to a worktree's own branch (`git_push` pushes the branch of the worktree the channel names); a sandbox-wide setting can later say "ask for every push in this sandbox".
+- **Shared machine, shared ports and memory.** Two dev servers on the same port collide; builds compete. The Sandboxes section shows how many worktrees run Claude now; CPU and memory are set when the sandbox is created.
+- **Rebuilding drift.** A hand-set-up sandbox is no longer reproducible from the project files. It is marked *customized* once the user opens the setup shell, and its tools are not in `project.json`. Phase 10's template sandboxes are the reproducible answer; a *Duplicate sandbox* action (clone without worktrees) is the bridge between the two.
+
+**One-time manual setup**
+
+- *Sandboxes → New sandbox* creates an empty, bootstrapped sandbox (isolation proven, Claude installed, no worktree). *Setup shell* opens a terminal as **root** in it (the sandbox user has no `sudo` in isolated sandboxes, so setup is the one place root exists); the agent never gets that shell, and its channel runs as the sandbox user as before. Network egress stays on, so `apt`, `mise` and downloads work.
+- The isolation probe runs again when the setup shell closes and whenever a sandbox starts, because the user may have installed things that change what is visible (a mount, a host-reaching service). A failing probe stops the sandbox, as today.
+
+**Lifecycle**
+
+- Default: *New sandbox* with `keep = false`: created with the first worktree, deleted with the last, so 1:1 users notice nothing. A sandbox created by hand, or *Keep sandbox* ticked, survives its worktrees.
+- Stopping a sandbox stops every worktree in it; the dialog lists them and says which have a running Claude or background command.
+- **Deleting a worktree** removes its `git worktree` (isolated: inside the sandbox) and, when `keep` is false and it was the last, the sandbox. Delete checks stay per worktree (everything only the sandbox has: uncommitted and untracked files, commits on no remote, stashes).
+- **Deleting a sandbox** runs the delete checks for *all* its worktrees and lists them in one dialog; unpushed work needs the same discard tick as today. Mounted worktrees only lose their link; their host folders stay.
+- Reconciliation, retry and recovery of interrupted work work per step as before: sandbox steps are idempotent and resumable (`completedSteps` moves to the sandbox for its own steps).
+
+**New worktree dialog (reworked)**
+
+The field with a *Mounted | Isolated* switch becomes a dialog, because there are now several choices that belong together. Defaults make the common case one field:
+
+1. **Branch**: name with suggestions, and what to start from (as in phases 2 and 5).
+2. **Mode**: *Mounted | Isolated*, preset from the project's default mode.
+3. **Sandbox**: *New sandbox* (default) or *Existing: `<name>` · isolated · 2 worktrees · running*, listing only sandboxes of the chosen mode (changing the mode refreshes the list; if none fit, only *New* is offered). A project can set *Default sandbox* (`new` or one sandbox id) under project settings; the dialog presets from it.
+4. **Advanced** (folded; opens by itself when you choose an existing sandbox that is stopped or customized): for a new sandbox its name, CPU and memory, and *Keep sandbox when its last worktree is deleted*; *Start Claude when ready*.
+
+Joining a stopped sandbox starts it. The dialog shows the cost line from above next to the *Existing* choice.
+
+*Elsewhere in the UI* (see *Pages* below): a **Sandboxes** tab and a page per sandbox; a sandbox chip on every worktree card and a *Sandbox* filter in the worktree list; ⌘K finds sandboxes; the VS Code extension's *New Worktree…* asks the same *Sandbox* question as a quick pick, defaulting to *New*.
+
+**Pages (new project layout)**
+
+The project page is one long scroll of nine folded sections today (worktrees, host features, commands, git login, Claude login, audit log, config review, ...). With sandboxes as a second main object it becomes a project with **tabs**, each its own route, so the worktree list is no longer pushed around by settings:
+
+```
+Projects › shop                                            [⌘K]
+shop  ~/dev/shop   flutter · node
+[ Worktrees 7 ] [ Sandboxes 3 ] [ Commands ⚑2 ] [ Audit log ] [ Settings ⚠ ]
+─────────────────────────────────────────────────────────────────────────
+```
+
+| Tab | Route | Holds |
+| --- | --- | --- |
+| **Worktrees** (default) | `#/project/:id` (`?worktree=` deep links keep working) | new-worktree field, filters, the list and cards: Claude, Git panel, running commands, **Start / Stop**, sandbox chip |
+| **Sandboxes** | `#/project/:id/sandboxes`, `…/sandboxes/:sandboxId` | list of the project's sandboxes; a page per sandbox |
+| **Commands** | `#/project/:id/commands` | palettes, commands, the pending *command requests* (the tab shows the count and turns hot) |
+| **Audit log** | `#/project/:id/audit` | the log with its filters |
+| **Settings** | `#/project/:id/settings` (`…/settings/git` etc.) | **General** (name, default mode, default sandbox, *Remove project* in a danger zone) · **Git login** · **Claude login** · **Host features** · **Project file** (`project.json` review) |
+
+- A **config drift banner** stays above the tabs on every page (it blocks commands, so it must not hide on one tab); *Review* goes to Settings → Project file. The Settings tab carries the warning mark while a drift or an unhealthy host feature needs attention.
+- Tabs show a count or a state, never a spinner: worktrees (waiting approvals mark it), sandboxes (a failed probe or missing machine marks it), commands (pending requests). The same data feeds ⌘K, which finds projects, worktrees, **sandboxes** and pages (*shop › Settings › Git login*).
+- Breadcrumbs: *Projects › shop › Sandboxes › work*. The page title and the browser tab title keep the waiting-approvals count.
+- Folding stays inside a page where a list is long (worktrees, audit); the tab replaces folding as the way to split topics. Filters and fold state are remembered per project and tab, as today.
+- Old links keep working: `#/project/:id` is the Worktrees tab, `#/settings` stays the global settings (Claude login, models, marketplaces).
+
+**Worktrees tab**
+
+- **Start / Stop stay on every worktree card.** They act on the worktree's *sandbox*, so with a shared sandbox the card says so: a *Stop* on a card whose sandbox hosts other worktrees opens the confirmation below instead of the short inline question. A sandbox with only this worktree keeps today's inline *"Stop the sandbox? Claude sessions in it end."*.
+- **Stop means the sandbox, always.** There is no "stop only this worktree" action: to end one worktree's Claude session, close its Claude terminal or window; background commands have their own *Stop* on the card.
+- Each card shows its sandbox as a chip linking to the sandbox page; the list can be filtered by sandbox and grouped by it (a toggle, remembered), which is how a project with three sandboxes and fifteen worktrees stays readable.
+- **Creating:** the existing single *branch* field with *Create* keeps working with the defaults (project default mode, default sandbox). *Options…* next to it opens the full dialog described above. The common case stays one field; the choices are one click away.
+
+**Sandboxes tab and the sandbox page**
+
+- *List:* one row per sandbox: name, mode badge, state (running, stopped, starting, failed, missing), number of worktrees and how many run Claude, *customized* badge, CPU/memory, *Keep* mark. *New sandbox…* on top; an empty project shows what a sandbox is and offers it.
+- *Sandbox page:*
+  - Header: name and state, with **Start / Stop**, **Open shell** (sandbox user), **Setup shell (root)**, **Verify isolation**, **Duplicate**, and **Delete** in a danger zone.
+  - **Worktrees in this sandbox:** branch, Claude and command state, link to the card; *Move*-style actions are not offered (a worktree stays in its sandbox for life, like its mode).
+  - **Isolation:** the last probe result with each check, when it ran, and *Verify now*.
+  - **Resources and settings:** CPU, memory (applied on next start), name, *Keep sandbox when its last worktree is deleted*.
+  - **History:** created, last started, setup shell sessions (when and by which action), so a *customized* sandbox can be explained.
+
+**Confirming actions that reach other worktrees**
+
+Stop, delete and *Verify isolation* (which stops the sandbox when the probe fails) all affect every worktree in the sandbox. One confirmation, used by the card's *Stop*, the sandbox page and the list:
+
+```
+Stop sandbox "work"?
+This also stops 2 other worktrees:
+  feature/login    Claude running · npm run dev running
+  fix/crash        idle
+Sessions and background commands in them end. Code and git state stay.
+                                         [Cancel]  [Stop sandbox and 2 worktrees]
+```
+
+- The dialog reads the **current** impact when it opens (`GET /api/projects/:id/sandboxes/:sbxId/impact?action=stop|delete|verify`), not what the page showed a minute ago: worktrees with a Claude session (relay channel state), background commands, a pending approval, and for *delete* the delete checks of each worktree (unpushed work needs the same discard tick as today).
+- Worktrees that are idle are listed too, but quietly; ones with activity are listed first with what ends. A sandbox whose only worktree is the one being acted on skips the list (the short question is enough).
+- The impact is computed again when the button is pressed; if it grew meanwhile (someone started Claude in another worktree), the dialog updates and asks again instead of acting on the old list.
+- *Start* never asks. *Restart* (the sandbox page) asks like *Stop*.
+
+**Build order for phase 9** (three slices):
+
+0. **Layout first, no model change.** Split `ProjectPage.tsx` into the tabs above with their routes, move Git login, Claude login, Host features and the project file into Settings, keep everything else working. The Sandboxes tab shows today's one-sandbox-per-worktree rows read-only. This ships on its own and makes the later work reviewable.
+1. **Isolated sandboxes shared:** model and migration, split provisioning, `git worktree` in the sandbox, worktree-bound channels, the new-worktree dialog, the sandbox page with actions and the impact confirmation, setup shell, deletion rules.
+2. **Mounted sandboxes shared:** parent-folder mounts, after the Mac checks.
+
+**API**
+
+- `POST /api/projects/:id/sandboxes` `{ mode, name?, cpu?, memory?, keep? }`; `GET`, `DELETE`, `POST …/start`, `…/stop`, `…/verify`, `…/duplicate`; `POST …/setup-shell` returns the terminal attach command (as *Open in terminal* does); `GET …/impact?action=stop|delete|verify` lists the worktrees an action would reach and what is running in each.
+- `POST /api/projects/:id/worktrees` gains `sandbox: { kind: 'new', name?, keep? } | { kind: 'existing', id }` (omitted = `new`).
+- Events: `SandboxCreated`, `SandboxStateChanged`, `WorktreeJoinedSandbox`; audit entries carry both ids.
+
+**To check on the Mac:** an OrbStack machine can be given a mount of a folder that gets new subfolders later, and sees them (and still passes the probe); `git worktree` inside the sandbox plus the bundle/push path of *Isolated mode* behaves with several worktrees of one clone; `orbctl run` as root for the setup shell does not change what the agent's user can do; how long joining takes compared with creating a sandbox (measure, to put a number on the speed win).
+
+**Not chosen:** several sandboxes per worktree (one workspace has one runtime); letting a sandbox host both modes (the probe expectations differ, and a mounted worktree would put a host folder next to isolated code); sharing a sandbox *across projects* (different repositories and credentials per project; maybe later with an explicit user choice); a root shell for the agent (setup is the user's action).
+
+**Relation to phase 10 (dev tools):** a manually prepared sandbox solves setup by hand; phase 10 solves it from the repository's files and can build template sandboxes. They compose: *Duplicate sandbox* turns a sandbox someone prepared by hand into a starting point, and a template is just a kept sandbox without worktrees that HostBridge builds itself.
+
+## Dev tools in sandboxes (phase 10)
+
+The agent builds and tests inside the sandbox in both modes (in isolated mode it is the only place code runs), so the sandbox needs the project's toolchains in the versions the project uses. Today the bootstrap installs only Node (for the guest agent), Claude Code and a few apt packages from stack detection. Phase 10 adds three layers; all of it runs inside the sandbox, never on the Mac.
 
 **1. Versions from the repository: mise**
 
@@ -794,7 +923,7 @@ Two VS Code integrations remove most of the friction: a button in the web app th
 
 **Other ideas**
 
-- Snapshot / reset VM to its post-bootstrap state (phase 9 builds per-project templates, see *Dev tools in sandboxes*).
+- Snapshot / reset VM to its post-bootstrap state (phase 10 builds per-project templates, see *Dev tools in sandboxes*).
 
 ## Quality of life improvements (phase 5)
 
@@ -1002,8 +1131,9 @@ The first usable release is the mounted-mode MVP (phase 1): a Claude agent in an
 | 6 · Isolated mode ✅ built, check pending | Mode per worktree (*Mounted \| Isolated*) · sandbox with its own clone seeded by a git bundle · `git_fetch` / `git_push` over the host with its credentials (push asks first) · host commands off in isolated worktrees · mode badges, filter, sync line, delete checks inside the sandbox · no git credentials or SSH agent in the sandbox | An isolated worktree on OrbStack: Claude commits in the sandbox, pushes with `git_push` after approval, the branch arrives on `origin`, and the sandbox holds no git credentials and no host mount (`pnpm phase6:check --remote <scratch repo>` on the Mac) |
 | 7 · Isolated mode follow-ups ✅ built, check pending | *Open in VS Code (SSH)* for isolated worktrees with host-side checks (no credential bridge, no agent forwarding, probe again on close) · **host features**: `HostFeature` in core, per-project on/off and approval overrides, *Host features* panel; Git moved into it (auto-approved pushes possible) and serving mounted worktrees too, `git-host` palette retired · **Pull requests** feature for GitHub (`pr_create`, `pr_view`, `pr_checks`, `pr_comment` for the worktree's branch, via the host's `gh` login) · host commands stay off in isolated sandboxes · tags in bundles · fresher git state | An isolated worktree opens in VS Code over SSH, a `git push` to an https remote from its terminal gets no credentials, the Git feature pushes without asking once the project allows it, and the agent opens a draft pull request and reads its checks without any GitHub credential in the sandbox (`pnpm phase7:check --remote <scratch GitHub repo>` on the Mac, then the VS Code window by hand) |
 | 8 · Command palettes, reworked ✅ built, check pending | Marketplaces only (HostBridge's own in the repo, on by default; no library) · install pinned by content hash, project.json v2 · **background commands** (start, read, send declared keys, stop) · param values read from the project (`melos-scripts`, `npm-scripts`) · per-command MCP tools on by default and palette hints in the MCP instructions · new content: `flutter` 2.0 (`flutter_test`, `flutter_analyze`, `flutter_run`/`flutter_attach` with hot reload, `build_runner`), `melos` · one *Commands* section per project, palette browser, *Marketplaces* in settings, running commands on the worktree card · no migration (dev data starts fresh) | In a Melos/Flutter project the agent runs `melos_run test` (value from the project, approval shows the script), `flutter_test`, starts `flutter_run` on a simulator, hot-reloads with `r` after an edit and stops it (`pnpm phase8:check` on the Mac, then hot reload by hand) |
-| 9 · Dev tools in sandboxes | Toolchains from the repository's version files installed with mise (+ Flutter), new provisioning step *Install tools* · project setup script (`.hostbridge/setup.sh` or `devcontainer.json` `postCreateCommand`) run in the sandbox · *Tools* panel · per-project template sandbox cloned for each worktree, rebuilt when version files change (fallback: checksummed download cache on the Mac) | A Flutter project's second isolated worktree is ready with the declared Flutter and Java versions without downloading them again, and the agent runs `flutter test` in the sandbox (`pnpm phase9:check` on the Mac) |
-| 10 · Docker provider | Docker behind the provider interface, with network isolation from the Mac's localhost (internal network + egress proxy) · contract suite green | Both modes run on Docker and the isolation probe proves no host access (`pnpm phase10:check`) |
+| 9 · Shared sandboxes | **Project tabs** (Worktrees, Sandboxes, Commands, Audit log, Settings) instead of one long page, first and on its own · A sandbox belongs to the project, not to one worktree: many worktrees per sandbox (`worktrees.sandbox_id`), mode fixed per sandbox · isolated first (each worktree a `git worktree` of the sandbox's clone in `/workspace/<slug>`), mounted after (per-sandbox parent folder) · **New worktree dialog** (*Options…* next to the one-field create) with a *Sandbox* choice (new by default, or an existing one of the same mode) and an *Advanced* fold · *Sandboxes* tab and a page per sandbox: create empty, start/stop, setup shell as root for one-time manual setup, verify, delete with checks across all its worktrees · **confirmation listing the other worktrees** a stop, delete or verify reaches · worktree-bound MCP channels inside a shared sandbox · migration of today's 1:1 rows | Two isolated worktrees run in one sandbox that was set up by hand once: both reach the git feature for their own branch only, deleting one leaves the other and the sandbox, and a sandbox with unpushed work refuses deletion until the checks pass (`pnpm phase9:check --remote <scratch repo>` on the Mac) |
+| 10 · Dev tools in sandboxes | Toolchains from the repository's version files installed with mise (+ Flutter), new provisioning step *Install tools* · project setup script (`.hostbridge/setup.sh` or `devcontainer.json` `postCreateCommand`) run in the sandbox · *Tools* panel · per-project template sandbox cloned for each worktree, rebuilt when version files change (fallback: checksummed download cache on the Mac) | A Flutter project's second isolated worktree is ready with the declared Flutter and Java versions without downloading them again, and the agent runs `flutter test` in the sandbox (`pnpm phase10:check` on the Mac) |
+| 11 · Docker provider | Docker behind the provider interface, with network isolation from the Mac's localhost (internal network + egress proxy) · contract suite green | Both modes run on Docker and the isolation probe proves no host access (`pnpm phase11:check`) |
 
 Not scheduled: signed palettes and verified publishers, more providers (Lima, UTM, cloud VMs), per-project read-only git tokens for private submodules in isolated VMs.
 
