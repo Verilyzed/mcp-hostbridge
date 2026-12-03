@@ -40,7 +40,7 @@ const NO_FACTS: WorktreeFacts = { running: false, pending: 0, attentionSince: nu
 
 export const vscodeLink = (path: string) => `vscode://file${encodeURI(path)}?windowId=_blank`;
 export const claudeCommand = (w: WorktreeView) =>
-  w.sandbox ? `orb -m ${w.sandbox.ref.name} -w ${w.sandbox.guestPath} hostbridge-claude` : null;
+  w.sandbox ? `orb -m ${w.sandbox.ref.name} -w ${w.guestPath} hostbridge-claude` : null;
 
 const nowIso = () => new Date().toISOString();
 
@@ -504,7 +504,7 @@ function WorktreeCard({
   const claude = claudeCommand(w);
   const ready = w.state === 'ready';
   const bodyId = `worktree-body-${w.id}`;
-  const sync = syncSummary(w.sandbox?.git);
+  const sync = syncSummary(w.git);
   const sandboxState = facts.running ? 'running' : channel?.state === 'retrying' ? 'link retrying' : channel?.state === 'connecting' ? 'connecting' : 'stopped';
 
   return (
@@ -684,7 +684,7 @@ function WorktreeBody({ worktree: w, channel, running }: { worktree: WorktreeVie
             </dd>
             <dt>{w.mode === 'isolated' ? 'Clone in sandbox' : 'Folder in sandbox'}</dt>
             <dd>
-              <code>{w.sandbox.guestPath}</code>
+              <code>{w.guestPath}</code>
             </dd>
           </>
         )}

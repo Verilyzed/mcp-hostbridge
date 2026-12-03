@@ -58,7 +58,8 @@ export async function gitFixture() {
     commit,
     /** The local folder that is this worktree's sandbox /workspace. */
     async workspace(worktreeId: string) {
-      const sandbox = await ctx.deps.sandboxes.getByWorktree(worktreeId);
+      const wt = await ctx.deps.worktrees.get(worktreeId);
+      const sandbox = wt?.sandboxId ? await ctx.deps.sandboxes.get(wt.sandboxId) : null;
       if (!sandbox) throw new Error('no sandbox');
       return join(sandboxes, sandbox.ref.id);
     },

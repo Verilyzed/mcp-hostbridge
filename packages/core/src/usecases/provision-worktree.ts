@@ -6,7 +6,7 @@ import type { CoreDeps } from './deps';
 import { installGuestArgv, registerMcpArgv, rootBootstrapArgv } from '../sandbox/bootstrap';
 import { runIsolationCheck } from './isolation';
 import { seedWorkspace } from '../features/git/isolated-git';
-import { resolveBranchStart, sandboxName, toDomainError, transition } from './shared';
+import { resolveBranchStart, sandboxName, sandboxOf, toDomainError, transition } from './shared';
 import { sandboxMounts } from '../sandbox/workspace';
 
 /**
@@ -48,17 +48,17 @@ export function provisionWorktree(deps: CoreDeps) {
         mounts: sandboxMounts(worktree),
         isolateNetwork: deps.settings.isolateNetwork,
       };
-      let sandbox = await deps.sandboxes.getByWorktree(worktree.id);
+      let sandbox = await sandboxOf(deps, worktree);
       if (!sandbox || (await deps.provider.status(sandbox.ref)) === 'missing') {
         const ref = await createSandbox(deps, spec);
         sandbox = {
           id: sandbox?.id ?? deps.ids.next('sbx'),
-          worktreeId: worktree.id,
+          projectId: project.id,
+          mode: worktree.mode,
+          keep: sandbox?.keep ?? false,
           ref,
-          guestPath: WORKSPACE_GUEST_PATH,
           guestUser: null,
           isolation: null,
-          git: null,
           createdAt: deps.clock.now().toISOString(),
         } satisfies Sandbox;
         await deps.sandboxes.save(sandbox);
@@ -69,6 +69,10 @@ export function provisionWorktree(deps: CoreDeps) {
           worktreeId: worktree.id,
           sandboxName: ref.name,
         });
+      }
+      if (worktree.sandboxId !== sandbox.id) {
+        worktree = { ...worktree, sandboxId: sandbox.id, guestPath: WORKSPACE_GUEST_PATH };
+        await deps.worktrees.save(worktree);
       }
       await done(step);
 

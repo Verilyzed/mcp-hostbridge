@@ -167,7 +167,7 @@ describe('provisioning failures', () => {
     if (!added.ok) throw new Error();
     // Simulate a lost record: the machine exists but HostBridge forgot it.
     const wtId = added.value.worktrees[0]?.id ?? '';
-    const sbx = await deps.sandboxes.getByWorktree(wtId);
+    const sbx = await deps.sandboxes.get((await deps.worktrees.get(wtId))?.sandboxId ?? '');
     if (sbx) await deps.sandboxes.delete(sbx.id);
     await uc.retryWorktree(wtId);
     await tasks.idle();

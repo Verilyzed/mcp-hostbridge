@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { type AnySQLiteColumn, index, integer, primaryKey, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
@@ -35,6 +35,12 @@ export const worktrees = sqliteTable('worktrees', {
   hostPath: text('host_path').notNull(),
   gitCommonDir: text('git_common_dir'),
   baseBranch: text('base_branch', { mode: 'json' }).$type<{ remote: string | null; branch: string } | null>(),
+  /** The sandbox the worktree lives in; set once provisioning has created or chosen one. */
+  sandboxId: text('sandbox_id').references((): AnySQLiteColumn => sandboxes.id, { onDelete: 'set null' }),
+  /** Where the worktree is inside its sandbox. */
+  guestPath: text('guest_path').notNull().default('/workspace'),
+  /** Last known state of the worktree's branch (host git when mounted, reported by the sandbox when isolated). */
+  git: text('git', { mode: 'json' }),
   state: text('state', { enum: ['creating', 'ready', 'failed', 'deleting'] }).notNull(),
   completedSteps: text('completed_steps', { mode: 'json' })
     .$type<string[]>()
@@ -46,18 +52,17 @@ export const worktrees = sqliteTable('worktrees', {
 
 export const sandboxes = sqliteTable('sandboxes', {
   id: text('id').primaryKey(),
-  worktreeId: text('worktree_id')
+  projectId: text('project_id')
     .notNull()
-    .unique()
-    .references(() => worktrees.id, { onDelete: 'cascade' }),
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  mode: text('mode', { enum: ['mounted', 'isolated'] }).notNull(),
+  /** Survives its last worktree. */
+  keep: integer('keep', { mode: 'boolean' }).notNull().default(false),
   providerId: text('provider_id').notNull(),
   providerRef: text('provider_ref').notNull(),
   name: text('name').notNull(),
-  guestPath: text('guest_path').notNull(),
   guestUser: text('guest_user'),
   isolation: text('isolation', { mode: 'json' }),
-  /** Isolated worktrees: last known state of the sandbox's clone. */
-  git: text('git', { mode: 'json' }),
   createdAt: text('created_at').notNull(),
 });
 

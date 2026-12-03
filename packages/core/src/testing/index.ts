@@ -17,6 +17,7 @@ import type {
   ProjectRepository,
   SandboxRepository,
   SandboxUpdate,
+  WorktreeUpdate,
   WorktreeRepository,
 } from '../ports/repositories';
 import type { SecretStore } from '../ports/secret-store';
@@ -62,8 +63,18 @@ export class InMemoryWorktrees implements WorktreeRepository {
     const row = this.rows.get(id);
     return row ? clone(row) : null;
   }
+  async listBySandbox(sandboxId: string) {
+    return [...this.rows.values()].filter((w) => w.sandboxId === sandboxId).map(clone);
+  }
   async save(worktree: Worktree) {
-    this.rows.set(worktree.id, clone(worktree));
+    const previous = this.rows.get(worktree.id);
+    this.rows.set(worktree.id, clone({ ...worktree, git: previous ? previous.git : worktree.git }));
+  }
+  async update(id: string, fields: WorktreeUpdate) {
+    const row = this.rows.get(id);
+    if (!row) return;
+    const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+    this.rows.set(id, clone({ ...row, ...set }));
   }
   async delete(id: string) {
     this.rows.delete(id);
@@ -72,9 +83,12 @@ export class InMemoryWorktrees implements WorktreeRepository {
 
 export class InMemorySandboxes implements SandboxRepository {
   readonly rows = new Map<string, Sandbox>();
-  async getByWorktree(worktreeId: string) {
-    const row = [...this.rows.values()].find((s) => s.worktreeId === worktreeId);
+  async get(id: string) {
+    const row = this.rows.get(id);
     return row ? clone(row) : null;
+  }
+  async listByProject(projectId: string) {
+    return [...this.rows.values()].filter((s) => s.projectId === projectId).map(clone);
   }
   async save(sandbox: Sandbox) {
     this.rows.set(sandbox.id, clone(sandbox));

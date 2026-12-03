@@ -3,6 +3,7 @@ import { err, ok, type Result } from '../domain/result';
 import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { credentialBridgeName, sshForwardingProblems, VSCODE_CREDENTIAL_BRIDGES } from '../sandbox/ssh-policy';
 import type { CoreDeps } from './deps';
+import { sandboxOf } from './shared';
 import type { WorktreeLookup } from './worktrees';
 
 /** Where VS Code connects for an isolated worktree. */
@@ -32,7 +33,7 @@ export function remoteEditorUseCases(deps: CoreDeps) {
       if (wt.mode !== 'isolated') return err(errors.editorUnavailable('A mounted worktree has a folder on this Mac: open that one'));
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
       if (!deps.editor || !deps.ssh || !deps.editorSettings) return err(errors.editorUnavailable(`${deps.provider.id} sandboxes cannot be opened over SSH`));
-      const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+      const sandbox = await sandboxOf(deps, wt);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
       if ((await deps.provider.status(sandbox.ref).catch(() => 'unknown')) !== 'running') return err(errors.sandboxNotRunning(sandbox.ref.name));
 
@@ -67,7 +68,7 @@ export function remoteEditorUseCases(deps: CoreDeps) {
       if (!editor) return err(errors.worktreeNotFound(sshHost));
       for (const project of await deps.projects.list()) {
         for (const wt of await deps.worktrees.listByProject(project.id)) {
-          const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+          const sandbox = await sandboxOf(deps, wt);
           if (!sandbox || editor.sshHost(sandbox.ref) !== sshHost) continue;
           return ok({
             projectId: project.id,

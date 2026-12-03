@@ -13,7 +13,7 @@ import type { PullRequest } from '../ports/pull-requests';
 import type { CoreDeps } from './deps';
 import { type AgentContext, createRunEngine, DecisionGate } from './run-engine';
 import { SerialQueue } from './serial-queue';
-import { toDomainError } from './shared';
+import { sandboxOf, toDomainError } from './shared';
 
 interface ToolEntry {
   feature: HostFeature;
@@ -63,7 +63,7 @@ export function hostFeatureUseCases(deps: CoreDeps, gate: DecisionGate = new Dec
     if (worktree.state !== 'ready') return err(errors.worktreeBusy(worktreeId, worktree.state));
     const project = await deps.projects.get(worktree.projectId);
     if (!project) return err(errors.projectNotFound(worktree.projectId));
-    return ok({ project, worktree, sandbox: await deps.sandboxes.getByWorktree(worktreeId) });
+    return ok({ project, worktree, sandbox: await sandboxOf(deps, worktree) });
   }
 
   function auditRow(scope: FeatureScope, entry: ToolEntry, argv: string[], agent: boolean): CommandRun {

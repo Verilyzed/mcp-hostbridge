@@ -11,7 +11,7 @@ import { runIsolationCheck } from './isolation';
 import { hostbridgeRefPrefix } from '../features/git/isolated-git';
 import { workspaceGit } from '../features/git/workspace-git';
 import { provisionWorktree } from './provision-worktree';
-import { toDomainError, transition } from './shared';
+import { releaseSandbox, sandboxOf, toDomainError, transition } from './shared';
 
 export interface DeletePreview {
   worktreeId: string;
@@ -121,7 +121,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
   ): Promise<{ inspection: WorktreeInspection | null; error: string | null; registered: boolean }> {
     const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
     if (wt.mode === 'isolated') {
-      const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+      const sandbox = await sandboxOf(deps, wt);
       const status = sandbox ? await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const) : 'missing';
       if (!sandbox || status === 'missing') return { inspection: null, error: null, registered: false };
       if (status !== 'running') {
@@ -146,7 +146,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
 
   /** argv that opens Claude in the sandbox at `guestCwd`, when it can be opened. */
   async function claudeTerminal(wt: Worktree, guestCwd: string) {
-    const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+    const sandbox = await sandboxOf(deps, wt);
     const status = sandbox ? await deps.provider.status(sandbox.ref).catch(() => 'unknown' as const) : null;
     const claudeArgv =
       sandbox && deps.terminal && wt.state === 'ready'
@@ -211,6 +211,9 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         hostPath: mode === 'mounted' ? worktreeFolder(project.hostPath, branch) : null,
         gitCommonDir: mode === 'mounted' ? repo.commonDir : null,
         baseBranch,
+        sandboxId: null,
+        guestPath: WORKSPACE_GUEST_PATH,
+        git: null,
         state: 'creating',
         completedSteps: [],
         lastError: null,
@@ -324,11 +327,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       const deleting = await transition(deps, wt, 'deleting');
       let step = 'sandbox.remove';
       try {
-        const sandbox = await deps.sandboxes.getByWorktree(wt.id);
-        if (sandbox) {
-          await deps.provider.remove(sandbox.ref);
-          await deps.sandboxes.delete(sandbox.id);
-        }
+        await releaseSandbox(deps, wt);
         step = 'git.worktree-remove';
         if (registered && wt.hostPath) await deps.git.worktreeRemove(project.hostPath, wt.hostPath, { force: opts.discardChanges });
         if (wt.mode === 'mounted') await deps.git.worktreePrune(project.hostPath);
@@ -365,7 +364,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       const wt = await deps.worktrees.get(worktreeId);
       if (!wt) return err(errors.worktreeNotFound(worktreeId));
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
-      const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+      const sandbox = await sandboxOf(deps, wt);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
       try {
         if ((await deps.provider.status(sandbox.ref)) !== 'running') await deps.provider.start(sandbox.ref);
@@ -391,12 +390,12 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       // Show fresh git numbers for the worktree (best effort, in the background).
       const project = await deps.projects.get(wt.projectId);
       if (project && wt.branch) {
-        const fresh = await deps.sandboxes.getByWorktree(worktreeId);
+        const fresh = await sandboxOf(deps, wt);
         deps.tasks.run(`git state ${worktreeId}`, async () => {
           await workspaceGit(deps, { project, worktree: wt, sandbox: fresh }).state().catch(() => null);
         });
       }
-      return ok({ ...wt, sandbox: await deps.sandboxes.getByWorktree(worktreeId) });
+      return ok({ ...wt, sandbox: await sandboxOf(deps, wt) });
     },
 
     /** Stops a sandbox to free resources; its agent link closes. Start brings both back. */
@@ -404,7 +403,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       const wt = await deps.worktrees.get(worktreeId);
       if (!wt) return err(errors.worktreeNotFound(worktreeId));
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
-      const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+      const sandbox = await sandboxOf(deps, wt);
       if (!sandbox) return err(errors.worktreeNotFound(worktreeId));
       await background.stopWorktreeCommands(worktreeId, 'stopped: the sandbox was stopped');
       try {
@@ -482,7 +481,7 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
       for (const project of await deps.projects.list()) {
         const gitList = (await deps.git.repoInfo(project.hostPath)) ? await deps.git.worktreeList(project.hostPath) : [];
         for (const wt of await deps.worktrees.listByProject(project.id)) {
-          const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+          const sandbox = await sandboxOf(deps, wt);
           if (sandbox) {
             known.add(sandbox.ref.id);
             if ((await deps.provider.status(sandbox.ref).catch(() => 'unknown')) === 'missing' && wt.state === 'ready') {

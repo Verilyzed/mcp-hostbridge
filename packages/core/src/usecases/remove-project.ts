@@ -1,7 +1,7 @@
 import { errors, type DomainError } from '../domain/errors';
 import { err, ok, type Result } from '../domain/result';
 import type { CoreDeps } from './deps';
-import { toDomainError, transition } from './shared';
+import { releaseSandbox, toDomainError, transition } from './shared';
 
 /**
  * Removes a project: every worktree's sandbox is removed, then the records.
@@ -23,16 +23,21 @@ export function removeProject(deps: CoreDeps) {
     for (const wt of worktrees) {
       const deleting = await transition(deps, wt, 'deleting');
       try {
-        const sandbox = await deps.sandboxes.getByWorktree(wt.id);
-        if (sandbox) {
-          await deps.provider.remove(sandbox.ref);
-          await deps.sandboxes.delete(sandbox.id);
-        }
+        await releaseSandbox(deps, wt);
         await deps.worktrees.delete(wt.id);
       } catch (e) {
         const error = toDomainError('sandbox.remove', e);
         await transition(deps, deleting, 'failed', error.message);
         return err(error);
+      }
+    }
+    // Sandboxes the user kept, and any that no worktree points to any more.
+    for (const sandbox of await deps.sandboxes.listByProject(projectId)) {
+      try {
+        await deps.provider.remove(sandbox.ref);
+        await deps.sandboxes.delete(sandbox.id);
+      } catch (e) {
+        return err(toDomainError('sandbox.remove', e));
       }
     }
     await deps.projects.delete(projectId);

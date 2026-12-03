@@ -4,6 +4,7 @@ import type { LineProcess } from '../ports/process-runner';
 import { installGuestArgv, relayArgv } from '../sandbox/bootstrap';
 import type { AgentContext } from './commands';
 import type { CoreDeps } from './deps';
+import { sandboxOf } from './shared';
 
 export interface AgentTarget extends AgentContext {
   sandboxName: string;
@@ -15,7 +16,7 @@ export function agentChannelUseCases(deps: CoreDeps) {
     async listAgentTargets(): Promise<AgentTarget[]> {
       const targets: AgentTarget[] = [];
       for (const wt of await deps.worktrees.listByState(['ready'])) {
-        const sandbox = await deps.sandboxes.getByWorktree(wt.id);
+        const sandbox = await sandboxOf(deps, wt);
         if (sandbox?.isolation?.ok && sandbox.guestUser) {
           targets.push({ projectId: wt.projectId, worktreeId: wt.id, sandboxName: sandbox.ref.name });
         }
@@ -31,7 +32,7 @@ export function agentChannelUseCases(deps: CoreDeps) {
       const wt = await deps.worktrees.get(worktreeId);
       if (!wt) return err(errors.worktreeNotFound(worktreeId));
       if (wt.state !== 'ready') return err(errors.worktreeBusy(worktreeId, wt.state));
-      const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+      const sandbox = await sandboxOf(deps, wt);
       if (!sandbox?.isolation?.ok || !sandbox.guestUser) return err(errors.worktreeNotFound(worktreeId));
       if ((await deps.provider.status(sandbox.ref)) !== 'running') return err(errors.sandboxNotRunning(sandbox.ref.name));
       if (deps.settings.guestAgent !== null) {

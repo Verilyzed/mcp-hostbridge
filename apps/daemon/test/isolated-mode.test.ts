@@ -41,7 +41,9 @@ describe('isolated mode (real git, fake sandboxes)', () => {
     const wt = await ctx.deps.worktrees.get(worktreeId);
     expect(wt).toMatchObject({ mode: 'isolated', hostPath: null, gitCommonDir: null, state: 'ready', lastError: null });
     expect(wt?.completedSteps).toEqual(['sandbox.create', 'sandbox.start', 'sandbox.verify', 'sandbox.bootstrap', 'workspace.seed']);
-    const sandbox = await ctx.deps.sandboxes.getByWorktree(worktreeId);
+    const sandbox = wt?.sandboxId ? await ctx.deps.sandboxes.get(wt.sandboxId) : null;
+    expect(wt).toMatchObject({ guestPath: '/workspace', sandboxId: sandbox?.id });
+    expect(sandbox).toMatchObject({ mode: 'isolated', keep: false });
     expect(ctx.provider.machines.get(sandbox?.ref.id ?? '')?.mounts).toEqual([]);
     expect(sandbox?.isolation?.checks.find((c) => c.id === 'no-host-folders')?.ok).toBe(true);
     // No git worktree and no branch on the host.
@@ -59,13 +61,19 @@ describe('isolated mode (real git, fake sandboxes)', () => {
   });
 
   it('stores git state and isolation report without one undoing the other (SQLite)', async () => {
-    const sandbox = await ctx.deps.sandboxes.getByWorktree(worktreeId);
-    if (!sandbox?.isolation || !sandbox.git) throw new Error('expected both');
+    const wt = await ctx.deps.worktrees.get(worktreeId);
+    const sandbox = wt?.sandboxId ? await ctx.deps.sandboxes.get(wt.sandboxId) : null;
+    if (!sandbox?.isolation || !wt?.git) throw new Error('expected both');
     await ctx.deps.sandboxes.update(sandbox.id, { isolation: { ...sandbox.isolation, ok: false } });
-    await ctx.deps.sandboxes.update(sandbox.id, { git: { ...sandbox.git, ahead: 7 } });
-    expect(await ctx.deps.sandboxes.getByWorktree(worktreeId)).toMatchObject({ isolation: { ok: false }, git: { ahead: 7 }, guestUser: sandbox.guestUser });
-    await ctx.deps.sandboxes.update(sandbox.id, { isolation: sandbox.isolation, git: sandbox.git });
-    await ctx.deps.sandboxes.update('sbx_gone', { git: sandbox.git }); // no-op
+    await ctx.deps.worktrees.update(worktreeId, { git: { ...wt.git, ahead: 7 } });
+    expect(await ctx.deps.sandboxes.get(sandbox.id)).toMatchObject({ isolation: { ok: false }, guestUser: sandbox.guestUser });
+    expect(await ctx.deps.worktrees.get(worktreeId)).toMatchObject({ git: { ahead: 7 }, state: 'ready', sandboxId: sandbox.id });
+    await ctx.deps.sandboxes.update(sandbox.id, { isolation: sandbox.isolation });
+    await ctx.deps.worktrees.update(worktreeId, { git: wt.git });
+    await ctx.deps.worktrees.update('wt_gone', { git: wt.git }); // no-op
+    // Saving the worktree (a state change) keeps the git state that came in meanwhile.
+    await ctx.deps.worktrees.save({ ...wt, git: null });
+    expect(await ctx.deps.worktrees.get(worktreeId)).toMatchObject({ git: wt.git });
   });
 
   it('offers no host commands to an isolated sandbox', async () => {

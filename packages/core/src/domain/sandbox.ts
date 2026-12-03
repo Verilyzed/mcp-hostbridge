@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { WorkspaceMode } from './worktree';
 
 /** Where the agent works in every sandbox: the mounted folder, or the isolated clone. */
 export const WORKSPACE_GUEST_PATH = '/workspace';
@@ -76,41 +77,23 @@ export const IsolationReport = z.object({
 });
 export type IsolationReport = z.infer<typeof IsolationReport>;
 
-/**
- * Last known git state of a worktree's branch: read with host git from the
- * worktree folder (mounted), or reported by the sandbox about its clone
- * (isolated; untrusted, shown to the user, never used to decide what runs).
- */
-export const GitState = z.object({
-  checkedAt: z.string(),
-  /** The worktree's branch head; null if the branch does not exist (yet). */
-  head: z.string().nullable(),
-  /** The checked-out branch, if it is not the worktree's. */
-  otherBranch: z.string().nullable(),
-  /** `origin/<branch>` exists in the sandbox (the branch was pushed or came from the remote). */
-  upstream: z.boolean(),
-  /** Commits to push. */
-  ahead: z.number().int().nonnegative(),
-  /** Commits on the remote branch the sandbox has not merged yet. */
-  behind: z.number().int().nonnegative(),
-  /** Commits on no remote: lost when the sandbox is deleted. */
-  unpushed: z.number().int().nonnegative(),
-  changed: z.number().int().nonnegative(),
-  untracked: z.number().int().nonnegative(),
-  merged: z.boolean(),
-});
-export type GitState = z.infer<typeof GitState>;
+export { GitState } from './git-state';
 
+/**
+ * A machine an agent works in. It belongs to a project; worktrees live in it
+ * (`Worktree.sandboxId`), one per sandbox by default.
+ */
 export const Sandbox = z.object({
   id: z.string(),
-  worktreeId: z.string(),
+  projectId: z.string(),
+  /** Fixed for life: the isolation probe expects something different for each mode. */
+  mode: WorkspaceMode,
+  /** Survives its last worktree. False: deleted together with it. */
+  keep: z.boolean(),
   ref: SandboxRef,
-  guestPath: z.string(),
   /** The sandbox's default (non-root) user; Claude runs as this user. */
   guestUser: z.string().nullable(),
   isolation: IsolationReport.nullable(),
-  /** The worktree's last known git state (kept here: the sandbox record is per worktree). */
-  git: GitState.nullable(),
   createdAt: z.string(),
 });
 export type Sandbox = z.infer<typeof Sandbox>;

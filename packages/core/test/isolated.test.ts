@@ -50,7 +50,7 @@ describe('isolated worktrees', () => {
     expect([...provider.machines.values()].find((m) => m.ref.name === wt?.sandbox?.ref.name)?.mounts).toEqual([]);
     const scripts = provider.scripts.map((s) => `${s.name}:${s.user}`);
     expect(scripts).toEqual(expect.arrayContaining(['hb-workspace-prepare:root', 'hb-git-seed:dev']));
-    expect(wt?.sandbox?.git).toMatchObject({ head: HEAD, unpushed: 1, upstream: false });
+    expect(wt?.git).toMatchObject({ head: HEAD, unpushed: 1, upstream: false });
     expect(tempFiles.open.size).toBe(0); // bundles are always cleaned up
   });
 
@@ -167,7 +167,7 @@ describe('isolated worktrees', () => {
 
   it('answer a git refresh without a sandbox record with an error, not a crash', async () => {
     const { uc, deps, worktreeId } = await isolated();
-    const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
+    const sandbox = await deps.sandboxes.get((await deps.worktrees.get(worktreeId))?.sandboxId ?? '');
     await deps.sandboxes.delete(sandbox?.id ?? '');
     const r = await uc.refreshWorktreeGit(worktreeId);
     expect(!r.ok && r.error.code).toBe('SandboxNotRunning');
@@ -175,12 +175,14 @@ describe('isolated worktrees', () => {
 
   it('keep a fresh isolation report when the git state is saved (and the other way round)', async () => {
     const { deps, worktreeId } = await isolated();
-    const sandbox = await deps.sandboxes.getByWorktree(worktreeId);
-    if (!sandbox?.isolation || !sandbox.git) throw new Error('expected both');
+    const wt = await deps.worktrees.get(worktreeId);
+    const sandbox = await deps.sandboxes.get(wt?.sandboxId ?? '');
+    if (!sandbox?.isolation || !wt?.git) throw new Error('expected both');
     const failed = { ...sandbox.isolation, ok: false };
     await deps.sandboxes.update(sandbox.id, { isolation: failed });
-    await deps.sandboxes.update(sandbox.id, { git: { ...sandbox.git, ahead: 5 } });
-    expect(await deps.sandboxes.getByWorktree(worktreeId)).toMatchObject({ isolation: { ok: false }, git: { ahead: 5 } });
+    await deps.worktrees.update(worktreeId, { git: { ...wt.git, ahead: 5 } });
+    expect(await deps.sandboxes.get(sandbox.id)).toMatchObject({ isolation: { ok: false } });
+    expect(await deps.worktrees.get(worktreeId)).toMatchObject({ git: { ahead: 5 } });
   });
 
   it('report a rejected push so the agent can fetch and rebase', async () => {

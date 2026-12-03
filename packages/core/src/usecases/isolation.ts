@@ -12,7 +12,7 @@ export async function runIsolationCheck(
 ): Promise<IsolationReport> {
   const projectId = worktree.projectId;
   const worktreeId = worktree.id;
-  const result = await deps.provider.exec(sandbox.ref, isolationProbeArgv(sandbox.guestPath), {
+  const result = await deps.provider.exec(sandbox.ref, isolationProbeArgv(worktree.guestPath), {
     cwd: '/',
     timeoutMs: 30_000,
   });

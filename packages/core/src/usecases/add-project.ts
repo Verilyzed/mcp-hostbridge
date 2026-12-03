@@ -8,6 +8,7 @@ import type { Worktree } from '../domain/worktree';
 import type { CoreDeps } from './deps';
 import { folderRejection, isInside } from './folder-rules';
 import { provisionWorktree } from './provision-worktree';
+import { WORKSPACE_GUEST_PATH } from '../domain/sandbox';
 import { buildProjectView } from './shared';
 
 /**
@@ -67,6 +68,9 @@ export function addProject(deps: CoreDeps) {
       hostPath,
       gitCommonDir: null,
       baseBranch: null,
+      sandboxId: null,
+      guestPath: WORKSPACE_GUEST_PATH,
+      git: null,
       state: 'creating',
       completedSteps: [],
       lastError: null,

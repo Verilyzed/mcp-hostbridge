@@ -53,13 +53,12 @@ export interface WorkspaceGit {
   inspect(): Promise<WorktreeInspection>;
 }
 
-/** Stores the state on the worktree's sandbox record and tells the UI. */
+/** Stores the state on the worktree and tells the UI. */
 export async function recordGitState(deps: CoreDeps, scope: FeatureScope, git: GitState): Promise<void> {
-  const sandbox = await deps.sandboxes.getByWorktree(scope.worktree.id);
-  if (sandbox) await deps.sandboxes.update(sandbox.id, { git });
+  await deps.worktrees.update(scope.worktree.id, { git });
   deps.events.publish({ type: 'SandboxGitChanged', at: git.checkedAt, projectId: scope.project.id, worktreeId: scope.worktree.id });
 }
 
 export async function storedGitState(deps: CoreDeps, worktreeId: string): Promise<GitState | null> {
-  return (await deps.sandboxes.getByWorktree(worktreeId))?.git ?? null;
+  return (await deps.worktrees.get(worktreeId))?.git ?? null;
 }

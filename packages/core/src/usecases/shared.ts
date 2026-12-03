@@ -1,10 +1,30 @@
 import { type DomainError, errors } from '../domain/errors';
 import type { Project } from '../domain/project';
+import type { Sandbox } from '../domain/sandbox';
 import type { ProjectView, WorktreeView } from '../domain/views';
 import { baseRef, canTransition, type Worktree, type WorktreeState } from '../domain/worktree';
 import { SandboxProviderError } from '../ports/sandbox-provider';
 import type { CoreDeps } from './deps';
 import { driftOf } from './project-config';
+
+/** The sandbox a worktree lives in, or null before provisioning has given it one. */
+export async function sandboxOf(deps: CoreDeps, worktree: Pick<Worktree, 'sandboxId'>): Promise<Sandbox | null> {
+  return worktree.sandboxId ? deps.sandboxes.get(worktree.sandboxId) : null;
+}
+
+/**
+ * Before `worktree` is deleted: removes its sandbox when this was the last
+ * worktree in it and the sandbox is not kept. Throws when the provider cannot
+ * remove it, so the caller keeps the worktree record to retry.
+ */
+export async function releaseSandbox(deps: CoreDeps, worktree: Pick<Worktree, 'id' | 'sandboxId'>): Promise<void> {
+  const sandbox = await sandboxOf(deps, worktree);
+  if (!sandbox || sandbox.keep) return;
+  const others = (await deps.worktrees.listBySandbox(sandbox.id)).filter((w) => w.id !== worktree.id);
+  if (others.length > 0) return;
+  await deps.provider.remove(sandbox.ref);
+  await deps.sandboxes.delete(sandbox.id);
+}
 
 export async function transition(
   deps: CoreDeps,
@@ -38,7 +58,7 @@ export async function transition(
 export async function buildProjectView(deps: CoreDeps, project: Project): Promise<ProjectView> {
   const worktrees = await deps.worktrees.listByProject(project.id);
   const views: WorktreeView[] = await Promise.all(
-    worktrees.map(async (wt) => ({ ...wt, sandbox: await deps.sandboxes.getByWorktree(wt.id) })),
+    worktrees.map(async (wt) => ({ ...wt, sandbox: await sandboxOf(deps, wt) })),
   );
   views.sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || (a.branch ?? '').localeCompare(b.branch ?? ''));
   const disk = await deps.configStore.read(project.hostPath);

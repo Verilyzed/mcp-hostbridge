@@ -20,7 +20,7 @@ async function isolated(config: Map<string, string[]> = safe, bridgesOn: string[
   const created = await h.uc.createWorktree(added.value.id, 'feature/iso', undefined, 'isolated');
   if (!created.ok) throw new Error(created.error.message);
   await h.tasks.idle();
-  const sandbox = await h.deps.sandboxes.getByWorktree(created.value.id);
+  const sandbox = await h.deps.sandboxes.get((await h.deps.worktrees.get(created.value.id))?.sandboxId ?? '');
   return { ...h, projectId: added.value.id, worktreeId: created.value.id, host: `${sandbox?.ref.name}@orb`, mainId: added.value.worktrees[0]?.id ?? '' };
 }
 

@@ -25,6 +25,7 @@ import {
   NO_FEATURE_SETTINGS,
   type SandboxRepository,
   type SandboxUpdate,
+  type WorktreeUpdate,
   type Worktree,
   type WorktreeRepository,
 } from '@hostbridge/core';
@@ -72,6 +73,7 @@ const toWorktree = (row: WorktreeRow): Worktree => ({
   hostPath: row.hostPath === '' ? null : row.hostPath,
   baseBranch: BaseBranch.nullable().catch(null).parse(row.baseBranch ?? null),
   completedSteps: ProvisionStep.array().catch([]).parse(row.completedSteps),
+  git: row.git == null ? null : GitState.nullable().catch(null).parse(row.git),
 });
 
 export class SqliteWorktrees implements WorktreeRepository {
@@ -86,9 +88,19 @@ export class SqliteWorktrees implements WorktreeRepository {
     const row = (await this.db.select().from(worktrees).where(eq(worktrees.id, id)))[0];
     return row ? toWorktree(row) : null;
   }
+  async listBySandbox(sandboxId: string) {
+    return (await this.db.select().from(worktrees).where(eq(worktrees.sandboxId, sandboxId))).map(toWorktree);
+  }
   async save(worktree: Worktree) {
     const row = { ...worktree, hostPath: worktree.hostPath ?? '' };
-    await this.db.insert(worktrees).values(row).onConflictDoUpdate({ target: worktrees.id, set: row });
+    // `git` is written by `update` only (see WorktreeRepository.save).
+    const { git: _git, ...set } = row;
+    await this.db.insert(worktrees).values(row).onConflictDoUpdate({ target: worktrees.id, set });
+  }
+  async update(id: string, fields: WorktreeUpdate) {
+    const set: Partial<WorktreeRow> = {};
+    if (fields.git !== undefined) set.git = fields.git;
+    if (Object.keys(set).length) await this.db.update(worktrees).set(set).where(eq(worktrees.id, id));
   }
   async delete(id: string) {
     await this.db.delete(worktrees).where(eq(worktrees.id, id));
@@ -98,32 +110,35 @@ export class SqliteWorktrees implements WorktreeRepository {
 type SandboxRow = typeof sandboxes.$inferSelect;
 const toSandbox = (row: SandboxRow): Sandbox => ({
   id: row.id,
-  worktreeId: row.worktreeId,
+  projectId: row.projectId,
+  mode: row.mode,
+  keep: row.keep,
   ref: { providerId: row.providerId, id: row.providerRef, name: row.name },
-  guestPath: row.guestPath,
   guestUser: row.guestUser,
   isolation: row.isolation == null ? null : IsolationReport.nullable().catch(null).parse(row.isolation),
-  git: row.git == null ? null : GitState.nullable().catch(null).parse(row.git),
   createdAt: row.createdAt,
 });
 
 export class SqliteSandboxes implements SandboxRepository {
   constructor(private readonly db: Db) {}
-  async getByWorktree(worktreeId: string) {
-    const row = (await this.db.select().from(sandboxes).where(eq(sandboxes.worktreeId, worktreeId)))[0];
+  async get(id: string) {
+    const row = (await this.db.select().from(sandboxes).where(eq(sandboxes.id, id)))[0];
     return row ? toSandbox(row) : null;
+  }
+  async listByProject(projectId: string) {
+    return (await this.db.select().from(sandboxes).where(eq(sandboxes.projectId, projectId))).map(toSandbox);
   }
   async save(sandbox: Sandbox) {
     const row: SandboxRow = {
       id: sandbox.id,
-      worktreeId: sandbox.worktreeId,
+      projectId: sandbox.projectId,
+      mode: sandbox.mode,
+      keep: sandbox.keep,
       providerId: sandbox.ref.providerId,
       providerRef: sandbox.ref.id,
       name: sandbox.ref.name,
-      guestPath: sandbox.guestPath,
       guestUser: sandbox.guestUser,
       isolation: sandbox.isolation,
-      git: sandbox.git,
       createdAt: sandbox.createdAt,
     };
     await this.db.insert(sandboxes).values(row).onConflictDoUpdate({ target: sandboxes.id, set: row });
@@ -131,7 +146,6 @@ export class SqliteSandboxes implements SandboxRepository {
   async update(id: string, fields: SandboxUpdate) {
     const set: Partial<SandboxRow> = {};
     if (fields.isolation !== undefined) set.isolation = fields.isolation;
-    if (fields.git !== undefined) set.git = fields.git;
     if (fields.guestUser !== undefined) set.guestUser = fields.guestUser;
     if (Object.keys(set).length) await this.db.update(sandboxes).set(set).where(eq(sandboxes.id, id));
   }

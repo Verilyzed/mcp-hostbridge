@@ -637,6 +637,7 @@ Sessions and background commands in them end. Code and git state stay.
 
 0. **Layout first, no model change.** Split `ProjectPage.tsx` into the tabs above with their routes, move Git login, Claude login, Host features and the project file into Settings, keep everything else working. The Sandboxes tab shows today's one-sandbox-per-worktree rows read-only. This ships on its own and makes the later work reviewable.
 1. **Isolated sandboxes shared:** model and migration, split provisioning, `git worktree` in the sandbox, worktree-bound channels, the new-worktree dialog, the sandbox page with actions and the impact confirmation, setup shell, deletion rules.
+   - *Status:* step 1a is built: the model (`Sandbox` with `projectId`/`mode`/`keep`; `Worktree` with `sandboxId`/`guestPath`/`git`), migration `0010_shared_sandboxes` (with a data-carrying test), repositories (`sandboxes.get/listByProject`, `worktrees.update/listBySandbox`; `worktrees.save` never overwrites `git`) and `releaseSandbox` (a sandbox goes with its last worktree unless `keep`). Behaviour is unchanged: provisioning still creates one sandbox per worktree. Next: split provisioning into sandbox and worktree steps, joining an existing sandbox, `git worktree` in the sandbox, the dialog and the sandbox page.
 2. **Mounted sandboxes shared:** parent-folder mounts, after the Mac checks.
 
 **API**

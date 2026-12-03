@@ -17,12 +17,20 @@ export interface WorktreeRepository {
   listByProject(projectId: string): Promise<Worktree[]>;
   listByState(states: readonly Worktree['state'][]): Promise<Worktree[]>;
   get(id: string): Promise<Worktree | null>;
+  /** Inserts or replaces the worktree, except its `git` state of an existing row: that changes only through `update`, so a state change never undoes a fresh git state. */
   save(worktree: Worktree): Promise<void>;
+  /** Changes only the given fields, so the git state never undoes a state change (and the other way round). No-op when the worktree is gone. */
+  update(id: string, fields: WorktreeUpdate): Promise<void>;
+  /** The worktrees that live in one sandbox. */
+  listBySandbox(sandboxId: string): Promise<Worktree[]>;
   delete(id: string): Promise<void>;
 }
 
+export type WorktreeUpdate = Partial<Pick<Worktree, 'git'>>;
+
 export interface SandboxRepository {
-  getByWorktree(worktreeId: string): Promise<Sandbox | null>;
+  get(id: string): Promise<Sandbox | null>;
+  listByProject(projectId: string): Promise<Sandbox[]>;
   save(sandbox: Sandbox): Promise<void>;
   /**
    * Changes only the given fields, so writers of different fields (isolation
@@ -32,7 +40,7 @@ export interface SandboxRepository {
   delete(id: string): Promise<void>;
 }
 
-export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'git' | 'guestUser'>>;
+export type SandboxUpdate = Partial<Pick<Sandbox, 'isolation' | 'guestUser'>>;
 
 /**
  * Content of installed palettes, by the SHA-256 of their canonical JSON. Not a

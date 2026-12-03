@@ -18,7 +18,7 @@ export function GitPanel({ worktree: w, running }: { worktree: WorktreeView; run
   const push = useMutation({ mutationFn: () => api.gitPush(w.id), onSettled: refresh });
   const isolated = w.mode === 'isolated';
   const reachable = !isolated || running;
-  const git = w.sandbox?.git;
+  const git = w.git;
   const sync = syncSummary(git);
   const busy = check.isPending || fetchIn.isPending || push.isPending;
   // Opening the card shows fresh numbers (at most once a minute).

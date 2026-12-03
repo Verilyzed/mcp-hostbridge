@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { GitState } from './git-state';
 
 /**
  * How the code reaches the sandbox: `mounted` shares a host folder at /workspace;
@@ -45,6 +46,12 @@ export const Worktree = z.object({
   gitCommonDir: z.string().nullable(),
   /** New branches only: what the branch starts from. Null: the default branch. */
   baseBranch: BaseBranch.nullable(),
+  /** The sandbox this worktree lives in; null until provisioning has created or chosen one. */
+  sandboxId: z.string().nullable(),
+  /** Where the worktree is inside its sandbox (`/workspace` while a sandbox holds one). */
+  guestPath: z.string(),
+  /** Last known git state of the worktree's branch (host git when mounted, reported by the sandbox when isolated). */
+  git: GitState.nullable(),
   state: WorktreeState,
   completedSteps: z.array(ProvisionStep),
   lastError: z.string().nullable(),
