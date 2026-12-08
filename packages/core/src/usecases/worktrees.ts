@@ -294,6 +294,9 @@ export function worktreeUseCases(deps: CoreDeps, background: BackgroundControl =
         to: 'creating',
         error: null,
       });
+      if (sandbox) {
+        deps.events.publish({ type: 'WorktreeJoinedSandbox', at: worktree.updatedAt, projectId, worktreeId: worktree.id, sandboxId: sandbox.id });
+      }
       const provision = provisionWorktree(deps);
       deps.tasks.run(`provision ${worktree.id}`, async () => {
         await provision(worktree.id);

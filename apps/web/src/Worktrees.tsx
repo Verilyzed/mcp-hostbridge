@@ -1,6 +1,4 @@
 import {
-  type BaseBranch,
-  type BranchSuggestion,
   branchNameProblem,
   type ProjectView,
   type ProvisionStep,
@@ -8,19 +6,23 @@ import {
   type WorkspaceMode,
   type WorktreeView,
 } from '@hostbridge/core';
-import { type UseMutationResult, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api, type ChannelStatus } from './api';
+import { NewWorktree, type NewWorktreeInput } from './NewWorktree';
 import { RunningCommands } from './RunningCommands';
+import { ImpactConfirm } from './SandboxesTab';
+import { projectHref } from './routes';
 import { GitPanel } from './GitPanel';
 import { MODES, ModeBadge, ModeIcon } from './modes';
 import { useStored } from './storage';
 import { Chip, ConfirmButton, CopyText, ErrorText, Highlight, time, useCopy } from './ui';
 import {
-  branchMatches,
   EMPTY_FILTER,
   filterWorktrees,
   foldedByDefault,
+  groupBySandbox,
+  sharedSandboxes,
   isFiltering,
   isFolded,
   type ListFilter,
@@ -59,7 +61,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   const search = useRef<HTMLInputElement>(null);
 
   const create = useMutation({
-    mutationFn: ({ branch, mode }: NewWorktreeInput) => api.createWorktree(p.id, branch, { mode }),
+    mutationFn: ({ branch, mode, sandbox }: NewWorktreeInput) => api.createWorktree(p.id, branch, { mode, ...(sandbox ? { sandbox } : {}) }),
     onSuccess: (wt) => {
       setFocus(wt.id);
       setFilter((f) => ({ ...f, query: '' }));
@@ -100,6 +102,7 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
   const shown = sortWorktrees(filterWorktrees(p.worktrees, filter, factsOf), sort, factsOf);
   const filtering = isFiltering(filter);
   const hasIsolated = p.worktrees.some((w) => w.mode === 'isolated');
+  const shared = sharedSandboxes(p.worktrees);
   const setFold = (id: string, folded: boolean) => setFolds((f) => ({ ...f, [id]: { folded, at: nowIso() } }));
   const foldAll = (folded: boolean) =>
     setFolds((f) => {
@@ -187,6 +190,21 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
             )}
           </div>
           <span className="row">
+            {(shared.length > 0 || (filter.sandboxIds?.length ?? 0) > 0) && (
+              <select
+                id={`worktree-sandbox-${p.id}`}
+                aria-label="Show the worktrees of one sandbox"
+                value={filter.sandboxIds?.[0] ?? ''}
+                onChange={(e) => setFilter((f) => ({ ...f, sandboxIds: e.target.value ? [e.target.value] : [] }))}
+              >
+                <option value="">All sandboxes</option>
+                {shared.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.count})
+                  </option>
+                ))}
+              </select>
+            )}
             <select id={`worktree-sort-${p.id}`} aria-label="Sort worktrees" value={sort} onChange={(e) => setSort(e.target.value as SortMode)}>
               <option value="recent">Recently used</option>
               <option value="name">Branch name</option>
@@ -222,241 +240,42 @@ export function WorktreesSection({ project: p, focusId }: { project: ProjectView
       )}
 
       <ul className="worktree-list">
-        {shown.map((w) => {
-          const f = factsOf(w);
-          const folded = isFolded(w, { defaultFolded, stored: folds[w.id], facts: f, focusId: focus });
+        {groupBySandbox(shown, p.worktrees).map((g) => {
+          const cards = g.items.map((w) => {
+            const f = factsOf(w);
+            const folded = isFolded(w, { defaultFolded, stored: folds[w.id], facts: f, focusId: focus });
+            return (
+              <li key={w.id}>
+                <WorktreeCard
+                  worktree={w}
+                  folded={folded}
+                  onFold={(next) => {
+                    setFold(w.id, next);
+                    if (!next) used(w.id);
+                    if (next && focus === w.id) setFocus(null);
+                  }}
+                  facts={f}
+                  channel={channelOf(w.id)}
+                  query={filter.query}
+                  focused={focus === w.id}
+                  sharedWith={w.sandbox ? p.worktrees.filter((o) => o.id !== w.id && o.sandbox?.id === w.sandbox?.id).length : 0}
+                  onUse={() => used(w.id)}
+                />
+              </li>
+            );
+          });
+          if (!g.sandbox) return cards;
           return (
-            <li key={w.id}>
-              <WorktreeCard
-                worktree={w}
-                folded={folded}
-                onFold={(next) => {
-                  setFold(w.id, next);
-                  if (!next) used(w.id);
-                  if (next && focus === w.id) setFocus(null);
-                }}
-                facts={f}
-                channel={channelOf(w.id)}
-                query={filter.query}
-                focused={focus === w.id}
-                onUse={() => used(w.id)}
-              />
+            <li key={`sandbox-${g.sandbox.id}`} className="sandbox-group">
+              <p className="small muted">
+                Sandbox <a href={projectHref(p.id, 'sandboxes', g.sandbox.id)}><code>{g.sandbox.name}</code></a> · {g.items.length} worktree{g.items.length === 1 ? '' : 's'}
+              </p>
+              <ul className="worktree-list">{cards}</ul>
             </li>
           );
         })}
       </ul>
     </section>
-  );
-}
-
-interface NewWorktreeInput {
-  branch: string;
-  mode: WorkspaceMode;
-}
-
-const baseLabel = (b: BaseBranch) => (b.remote ? `${b.remote}/${b.branch}` : b.branch);
-/** Where a branch lives, as two fixed columns so the tags line up on every row. */
-function BranchWhere({ branch: b }: { branch: BranchSuggestion }) {
-  const [first, ...more] = b.remotes;
-  return (
-    <>
-      <span className="where-col">{b.local && <span className="tag tag-local">local</span>}</span>
-      <span className="where-col">
-        {first && (
-          <span className="tag tag-remote" title={b.remotes.join(', ')}>
-            {first}
-            {more.length > 0 && ` +${more.length}`}
-          </span>
-        )}
-      </span>
-    </>
-  );
-}
-
-/**
- * One field for the branch name, with matching branches listed under it.
- * Picking one uses that branch; a name that matches none becomes a new branch
- * (the daemon starts it from develop when the repo has one).
- */
-function NewWorktree({
-  project: p,
-  create,
-  onShow,
-}: {
-  project: ProjectView;
-  create: UseMutationResult<unknown, Error, NewWorktreeInput>;
-  onShow: (worktreeId: string) => void;
-}) {
-  const [branch, setBranch] = useState('');
-  const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(-1);
-  const [wanted, setWanted] = useState(false);
-  const [mode, setMode] = useState<WorkspaceMode>(p.defaultMode);
-  useEffect(() => setMode(p.defaultMode), [p.defaultMode]);
-  const qc = useQueryClient();
-  const makeDefault = useMutation({ mutationFn: (m: WorkspaceMode) => api.setDefaultMode(p.id, m), onSettled: () => qc.invalidateQueries() });
-  const overview = useQuery({ queryKey: ['branches', p.id], queryFn: () => api.branches(p.id), enabled: wanted, staleTime: 30_000 });
-  const branches = overview.data?.branches ?? [];
-  const name = branch.trim();
-  const taken = new Set(p.worktrees.flatMap((w) => (w.branch ? [w.branch] : [])));
-  const matches = branchMatches(branches, branch, 50, { mode, taken });
-  const showList = open && matches.length > 0;
-  const existing = name ? p.worktrees.find((w) => w.branch === name) : undefined;
-  const known = name ? branches.find((b) => b.name === name) : undefined;
-  const problem = name ? branchNameProblem(name) : null;
-  const listId = `branch-options-${p.id}`;
-  const base = overview.data?.newBranchBase;
-
-  const choose = (b: BranchSuggestion) => {
-    setBranch(b.name);
-    setOpen(false);
-    setActive(-1);
-  };
-  const submit = () => {
-    if (!name || existing || problem) return;
-    create.mutate({ branch: name, mode }, { onSuccess: () => setBranch('') });
-  };
-
-  const modeName = `new-mode-${p.id}`;
-  return (
-    <div className="new-worktree">
-      <form
-        className="row wrap-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          submit();
-        }}
-      >
-        <fieldset className="segmented" aria-label="Mode for the new worktree">
-          {(['mounted', 'isolated'] as const).map((m) => (
-            <label key={m} className={`seg mode-${m}`} title={MODES[m].title}>
-              <input type="radio" name={modeName} value={m} checked={mode === m} onChange={() => setMode(m)} />
-              <ModeIcon mode={m} />
-              {MODES[m].label}
-            </label>
-          ))}
-        </fieldset>
-        <div className="combo">
-          <input
-            id="new-branch"
-            role="combobox"
-            aria-label="Branch for a new worktree: pick one or type a new name"
-            aria-autocomplete="list"
-            aria-expanded={showList}
-            aria-controls={listId}
-            aria-activedescendant={showList && active >= 0 ? `${listId}-${active}` : undefined}
-            placeholder="Branch, or a new name"
-            value={branch}
-            onFocus={() => {
-              setWanted(true);
-              setOpen(true);
-            }}
-            onBlur={() => setOpen(false)}
-            onChange={(e) => {
-              setBranch(e.target.value);
-              setOpen(true);
-              setActive(-1);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                setOpen(true);
-                setActive((i) => Math.min(i + 1, matches.length - 1));
-              } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                setActive((i) => Math.max(i - 1, -1));
-              } else if (e.key === 'Enter' && showList && active >= 0) {
-                e.preventDefault();
-                const b = matches[active];
-                if (b) choose(b);
-              } else if (e.key === 'Escape') {
-                if (showList) setOpen(false);
-                else setBranch('');
-              }
-            }}
-            spellCheck={false}
-            autoComplete="off"
-          />
-          {showList && (
-            <ul id={listId} role="listbox" className="combo-list" aria-label="Branches">
-              {matches.map((b, i) => (
-                <li
-                  key={b.name}
-                  id={`${listId}-${i}`}
-                  role="option"
-                  aria-selected={i === active}
-                  className={i === active ? 'active' : undefined}
-                  // mousedown, not click: picking must not blur the field first
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    choose(b);
-                  }}
-                  onMouseEnter={() => setActive(i)}
-                >
-                  <code className="branch-name" title={b.name}>
-                    <Highlight text={b.name} query={branch} />
-                  </code>
-                  <BranchWhere branch={b} />
-                </li>
-              ))}
-              <li className="combo-help" role="presentation" aria-hidden="true">
-                <kbd>↑</kbd> <kbd>↓</kbd> choose · <kbd>Enter</kbd> use · <kbd>Esc</kbd> close
-              </li>
-            </ul>
-          )}
-        </div>
-        {existing ? (
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => {
-              onShow(existing.id);
-              setBranch('');
-            }}
-          >
-            Show its worktree
-          </button>
-        ) : (
-          <button type="submit" className="primary" disabled={!name || !!problem || create.isPending || (mode === 'mounted' && !!known?.checkedOut)}>
-            {create.isPending ? 'Creating…' : mode === 'isolated' ? 'New isolated sandbox' : 'New worktree + sandbox'}
-          </button>
-        )}
-      </form>
-      <p className="muted small" aria-live="polite">
-        {!name ? null : existing ? (
-          `${name} already has a worktree.`
-        ) : problem ? (
-          <span className="error">{problem}</span>
-        ) : mode === 'mounted' && known?.checkedOut ? (
-          <>
-            {name} is checked out in another folder (often the main folder); git allows a branch there only once.{' '}
-            <button type="button" className="link" onClick={() => setMode('isolated')}>
-              Use an isolated sandbox
-            </button>{' '}
-            (its clone is not a folder on this Mac).
-          </>
-        ) : known?.local ? (
-          mode === 'isolated' ? `Copies the branch ${name} into the sandbox.` : `Uses the existing branch ${name}.`
-        ) : known ? (
-          `Uses ${known.remotes[0]}/${name} and tracks it.`
-        ) : overview.data ? (
-          `New branch ${name}, based on ${base ? baseLabel(base) : (overview.data.defaultBranch ?? 'the default branch')}.`
-        ) : (
-          `New branch ${name}.`
-        )}
-      </p>
-      <p className={`muted small mode-hint mode-${mode}`}>
-        <ModeIcon mode={mode} /> {MODES[mode].hint}
-        {mode !== p.defaultMode && (
-          <>
-            {' '}
-            <button type="button" className="link" disabled={makeDefault.isPending} onClick={() => makeDefault.mutate(mode)}>
-              Make {MODES[mode].label.toLowerCase()} the default
-            </button>
-          </>
-        )}
-      </p>
-    </div>
   );
 }
 
@@ -468,6 +287,7 @@ function WorktreeCard({
   channel,
   query,
   focused,
+  sharedWith,
   onUse,
 }: {
   worktree: WorktreeView;
@@ -477,6 +297,8 @@ function WorktreeCard({
   channel: ChannelStatus | undefined;
   query: string;
   focused: boolean;
+  /** How many other worktrees live in this one's sandbox. */
+  sharedWith: number;
   onUse: () => void;
 }) {
   const qc = useQueryClient();
@@ -496,6 +318,7 @@ function WorktreeCard({
   });
   const stop = useMutation({ mutationFn: () => api.stopSandbox(w.id), onSettled: refresh });
   const [confirmingStop, setConfirmingStop] = useState(false);
+  const [impactStop, setImpactStop] = useState(false);
   const ref = useRef<HTMLElement>(null);
   const [copied, copy] = useCopy();
   useEffect(() => {
@@ -573,7 +396,11 @@ function WorktreeCard({
             </button>
           )}
           {ready &&
-            (facts.running ? (
+            (facts.running && sharedWith > 0 ? (
+              <button type="button" className="secondary small" onClick={() => setImpactStop(true)}>
+                Stop
+              </button>
+            ) : facts.running ? (
               <ConfirmButton
                 label="Stop"
                 confirm="Stop the sandbox? Claude sessions in it end."
@@ -616,6 +443,24 @@ function WorktreeCard({
         </span>
       </div>
       <ErrorText error={start.error ?? stop.error ?? openRemote.error} />
+      {w.sandbox && sharedWith > 0 && (
+        <p className="muted small">
+          Shares sandbox <a href={projectHref(w.projectId, 'sandboxes', w.sandbox.id)}><code>{w.sandbox.ref.name}</code></a> with {sharedWith} other worktree{sharedWith === 1 ? '' : 's'}. Stopping it stops them all.
+        </p>
+      )}
+      {impactStop && w.sandbox && (
+        <ImpactConfirm
+          projectId={w.projectId}
+          sandboxId={w.sandbox.id}
+          action="stop"
+          label="Stop"
+          onDone={async () => {
+            await api.stopSandboxById(w.projectId, w.sandbox?.id ?? '');
+            await refresh();
+          }}
+          onCancel={() => setImpactStop(false)}
+        />
+      )}
       {!folded && (
         <div id={bodyId} className="worktree-body">
           <WorktreeBody worktree={w} channel={channel} running={facts.running} />

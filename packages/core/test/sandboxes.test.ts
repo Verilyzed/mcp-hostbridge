@@ -64,6 +64,9 @@ describe('createSandbox', () => {
     await h.tasks.idle();
     expect(await h.deps.worktrees.get(joined.id)).toMatchObject({ state: 'ready', sandboxId: created.id });
     expect((await h.ok(h.uc.getSandbox(h.projectId, created.id))).worktrees.map((w) => w.id)).toEqual([joined.id]);
+    expect(h.events.filter((e) => e.type === 'WorktreeJoinedSandbox')).toEqual([
+      expect.objectContaining({ projectId: h.projectId, worktreeId: joined.id, sandboxId: created.id }),
+    ]);
   });
 });
 

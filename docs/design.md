@@ -651,9 +651,11 @@ Sessions and background commands in them end. Code and git state stay.
      - *Delete* removes a sandbox only when it has no worktrees; each worktree is deleted on its own, with its own check for unpushed work. The impact lists them and says so (`blockedBy`).
      - *Setup shell* returns the root shell command and sets `customized`. HostBridge cannot see when the user's terminal closes, so isolation is proven again on the next *Start* or *Verify* (not on close).
      - An empty sandbox is `keep` by default (it exists to be used); a sandbox made with its first worktree is not, unless *Keep sandbox* is ticked.
-   - *Still open in slice 1:*
-     - Left out of the API for now: `duplicate` (the provider cannot clone yet), and `name`, `cpu`, `memory` (the provider port has no such settings).
-     - The new-worktree dialog, the Sandboxes tab and the sandbox page, the impact dialog, the worktree list grouping, ⌘K.
+   - *Left out of the API for now:*
+     - `duplicate` (the provider cannot clone yet), and `name`, `cpu`, `memory` (the provider port has no such settings).
+   - *Status:* step 1d is built (web UI; not looked at in a browser yet): the Sandboxes tab (list, *New isolated sandbox*, a page per sandbox at `#/project/:id/sandboxes/:sandboxId` with Start, Stop, Verify, Setup shell and Delete), the impact confirmation (read on open and again on press; if the picture changed it shows the new one and waits for another press), *Options…* in the new-worktree form (join a ready sandbox, *Keep sandbox*), a worktree card's *Stop* going through the impact dialog when its sandbox is shared, and sandboxes in ⌘K. Event `WorktreeJoinedSandbox` is published when a worktree joins.
+   - *Status:* the worktree list groups the worktrees of a shared sandbox under a heading that links to it, and has a sandbox filter (shown once a sandbox holds more than one worktree).
+   - *Still open in slice 1:* a look at all of the UI in a browser, and the Mac checks.
 2. **Mounted sandboxes shared:** parent-folder mounts, after the Mac checks.
 
 **API**

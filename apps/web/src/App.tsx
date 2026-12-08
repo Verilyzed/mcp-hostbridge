@@ -1,11 +1,11 @@
 import { type DomainEvent, FEATURE_TOOL_NAMES, type ProjectView } from '@hostbridge/core';
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { LONG_RUN_MS, notify } from './notify';
 import { ProjectPage } from './ProjectPage';
 import { ProjectsPage } from './ProjectsPage';
-import { parseRoute, type Route } from './routes';
+import { parseRoute, projectHref, type Route } from './routes';
 import { RequestRow } from './Requests';
 import { SettingsPage } from './SettingsPage';
 import { Argv, Chip, ErrorText, Highlight, time } from './ui';
@@ -143,14 +143,21 @@ export function App() {
 /** ⌘K: a quick switcher over projects and branch worktrees. */
 function JumpTo({ onClose }: { onClose: () => void }) {
   const projects = useQuery({ queryKey: ['projects'], queryFn: api.projects });
+  const sandboxLists = useQueries({ queries: (projects.data ?? []).map((p) => ({ queryKey: ['sandboxes', p.id], queryFn: () => api.sandboxes(p.id), staleTime: 10_000 })) });
+  const sandboxes = sandboxLists.flatMap((q, i) => (q.data ?? []).map((s) => ({ projectId: projects.data?.[i]?.id ?? '', id: s.id, name: s.ref.name })));
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const results = searchTargets(jumpTargets(projects.data ?? []), query);
+  const results = searchTargets(jumpTargets(projects.data ?? [], sandboxes), query);
   useEffect(() => input.current?.focus(), []);
   useEffect(() => setActive(0), [query]);
   const go = (t: JumpTarget | undefined, inEditor: boolean) => {
     if (!t) return;
+    if (t.sandboxId) {
+      location.hash = projectHref(t.projectId, 'sandboxes', t.sandboxId);
+      onClose();
+      return;
+    }
     // Isolated worktrees have no host folder to open in the editor: show their page.
     if (inEditor && t.hostPath) location.href = vscodeLink(t.hostPath);
     else location.hash = deepLink(t.projectId, t.worktreeId);
@@ -195,10 +202,10 @@ function JumpTo({ onClose }: { onClose: () => void }) {
         />
         <ul id="jump-list" role="listbox" aria-label="Matches">
           {results.map((t, n) => (
-            <li key={`${t.projectId}:${t.worktreeId ?? ''}`} id={`jump-${n}`} role="option" aria-selected={n === active}>
+            <li key={`${t.projectId}:${t.sandboxId ?? ''}:${t.worktreeId ?? ''}`} id={`jump-${n}`} role="option" aria-selected={n === active}>
               <button type="button" className="jump-item" onMouseEnter={() => setActive(n)} onClick={(e) => go(t, e.metaKey || e.ctrlKey)}>
-                {t.worktreeId ? <code><Highlight text={t.label} query={query} /></code> : <strong><Highlight text={t.label} query={query} /></strong>}
-                <span className="muted small">{t.worktreeId ? `${t.projectName}${t.hostPath === null ? ' · isolated' : ''}` : 'project'}</span>
+                {t.worktreeId || t.sandboxId ? <code><Highlight text={t.label} query={query} /></code> : <strong><Highlight text={t.label} query={query} /></strong>}
+                <span className="muted small">{t.sandboxId ? `${t.projectName} · sandbox` : t.worktreeId ? `${t.projectName}${t.hostPath === null ? ' · isolated' : ''}` : 'project'}</span>
               </button>
             </li>
           ))}

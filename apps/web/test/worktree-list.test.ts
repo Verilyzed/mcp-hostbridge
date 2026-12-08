@@ -212,3 +212,36 @@ describe('isolated mode in the list', () => {
     expect(syncSummary(null).short).toBeNull();
   });
 });
+
+describe('jumpTargets with sandboxes', () => {
+  it('lists a sandbox by its machine name, linked to its project, and finds it by search', async () => {
+    const { jumpTargets, searchTargets } = await import('../src/worktree-list');
+    const project = { id: 'prj_1', name: 'shop', hostPath: '/x', worktrees: [] } as never;
+    const targets = jumpTargets([project], [{ projectId: 'prj_1', id: 'sbx_1', name: 'hb-shop-sbx-ab12' }, { projectId: 'prj_gone', id: 'sbx_2', name: 'hb-other' }]);
+    expect(targets.filter((t) => t.sandboxId)).toEqual([expect.objectContaining({ sandboxId: 'sbx_1', label: 'hb-shop-sbx-ab12', projectName: 'shop', worktreeId: null })]);
+    expect(searchTargets(targets, 'sbx-ab').map((t) => t.sandboxId)).toEqual(['sbx_1']);
+  });
+});
+
+describe('sandbox grouping and filter', () => {
+  const wt = (id: string, sandboxId: string | null) =>
+    ({ id, branch: id, isDefault: false, mode: 'isolated', hostPath: null, state: 'ready', updatedAt: '', sandbox: sandboxId ? { id: sandboxId, ref: { name: `hb-${sandboxId}` } } : null }) as never;
+  const list = [wt('a', 's1'), wt('b', 's2'), wt('c', 's1'), wt('d', null), wt('e', 's1')];
+  it('names only sandboxes that hold more than one worktree', async () => {
+    const { sharedSandboxes } = await import('../src/worktree-list');
+    expect(sharedSandboxes(list)).toEqual([{ id: 's1', name: 'hb-s1', count: 3 }]);
+  });
+  it('gathers a shared sandbox at its first worktree and leaves the rest in order', async () => {
+    const { groupBySandbox } = await import('../src/worktree-list');
+    const g = groupBySandbox(list, list);
+    expect(g.map((x) => [x.sandbox?.id ?? null, x.items.map((w: { id: string }) => w.id)])).toEqual([['s1', ['a', 'c', 'e']], [null, ['b']], [null, ['d']]]);
+  });
+  it('groups what is shown by what is shared overall, and filters by sandbox id', async () => {
+    const { groupBySandbox, filterWorktrees, EMPTY_FILTER, isFiltering } = await import('../src/worktree-list');
+    expect(groupBySandbox([list[0] as never], list)[0]?.sandbox?.id).toBe('s1');
+    const f = { ...EMPTY_FILTER, sandboxIds: ['s1'] };
+    expect(isFiltering(f)).toBe(true);
+    const facts = () => ({ running: false, pending: 0, attentionSince: null, lastUsed: null });
+    expect(filterWorktrees(list, f, facts).map((w: { id: string }) => w.id)).toEqual(['a', 'c', 'e']);
+  });
+});

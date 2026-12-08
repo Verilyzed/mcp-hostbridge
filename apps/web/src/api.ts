@@ -29,6 +29,9 @@ import type {
   PaletteDiff,
   PalettePreview,
   RunningCommand,
+  SandboxAction,
+  SandboxImpact,
+  SandboxView,
   ProjectView,
   ProviderInfo,
   Worktree,
@@ -65,6 +68,12 @@ export interface ChannelStatus {
   since: string;
   relayPid: number | null;
 }
+
+/** What a sandbox action would reach; the daemon adds each worktree's Claude sessions. */
+export type ImpactView = Omit<SandboxImpact, 'worktrees'> & { worktrees: (SandboxImpact['worktrees'][number] & { claudeSessions: number })[] };
+
+/** Where a new worktree goes: a sandbox of its own, or one that exists. */
+export type SandboxChoice = { kind: 'new'; keep?: boolean } | { kind: 'existing'; id: string };
 
 export interface SignInState {
   state: 'idle' | 'running' | 'done' | 'failed';
@@ -117,8 +126,8 @@ export const api = {
   retry: (worktreeId: string) => call<Worktree>('POST', `/api/worktrees/${worktreeId}/retry`),
   verify: (worktreeId: string) => call<IsolationReport>('POST', `/api/worktrees/${worktreeId}/verify`),
   pickFolder: () => call<{ path: string | null }>('POST', '/api/host/pick-folder'),
-  createWorktree: (projectId: string, branch: string, opts: { base?: BaseBranch | null; mode?: WorkspaceMode } = {}) =>
-    call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch, ...(opts.base ? { base: opts.base } : {}), ...(opts.mode ? { mode: opts.mode } : {}) }),
+  createWorktree: (projectId: string, branch: string, opts: { base?: BaseBranch | null; mode?: WorkspaceMode; sandbox?: SandboxChoice } = {}) =>
+    call<Worktree>('POST', `/api/projects/${projectId}/worktrees`, { branch, ...(opts.base ? { base: opts.base } : {}), ...(opts.mode ? { mode: opts.mode } : {}), ...(opts.sandbox ? { sandbox: opts.sandbox } : {}) }),
   setDefaultMode: (projectId: string, mode: WorkspaceMode) => call<{ defaultMode: WorkspaceMode }>('PUT', `/api/projects/${projectId}/default-mode`, { mode }),
   /** Host features: the panel, and the same tools the agent has, started by the user (audited, no approval). */
   features: (projectId: string) => call<FeatureInfo[]>('GET', `/api/projects/${projectId}/features`),
@@ -132,6 +141,14 @@ export const api = {
   deletePreview: (worktreeId: string) => call<DeletePreview>('GET', `/api/worktrees/${worktreeId}/delete-preview`),
   deleteWorktree: (worktreeId: string, opts: { deleteBranch: boolean; deleteRemoteBranch: boolean; discardChanges: boolean }) =>
     call<unknown>('POST', `/api/worktrees/${worktreeId}/delete`, opts),
+  sandboxes: (projectId: string) => call<SandboxView[]>('GET', `/api/projects/${projectId}/sandboxes`),
+  createSandbox: (projectId: string, input: { mode?: WorkspaceMode; keep?: boolean } = {}) => call<SandboxView>('POST', `/api/projects/${projectId}/sandboxes`, input),
+  startSandboxById: (projectId: string, id: string) => call<SandboxView>('POST', `/api/projects/${projectId}/sandboxes/${id}/start`),
+  stopSandboxById: (projectId: string, id: string) => call<unknown>('POST', `/api/projects/${projectId}/sandboxes/${id}/stop`),
+  verifySandbox: (projectId: string, id: string) => call<IsolationReport>('POST', `/api/projects/${projectId}/sandboxes/${id}/verify`),
+  deleteSandbox: (projectId: string, id: string) => call<unknown>('DELETE', `/api/projects/${projectId}/sandboxes/${id}`),
+  setupShell: (projectId: string, id: string) => call<{ argv: string[]; customized: true }>('POST', `/api/projects/${projectId}/sandboxes/${id}/setup-shell`),
+  sandboxImpact: (projectId: string, id: string, action: SandboxAction) => call<ImpactView>('GET', `/api/projects/${projectId}/sandboxes/${id}/impact?action=${action}`),
   startSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/start`),
   stopSandbox: (worktreeId: string) => call<unknown>('POST', `/api/worktrees/${worktreeId}/stop`),
   branches: (projectId: string) => call<BranchOverview>('GET', `/api/projects/${projectId}/branches`),

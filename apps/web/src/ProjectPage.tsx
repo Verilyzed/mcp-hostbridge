@@ -51,7 +51,7 @@ export function ProjectPage({
       {p.configDrift !== 'none' && <ConfigDriftBanner project={p} onSettings={tab === 'settings' && sub === 'file'} />}
       <FlatSections>
         {tab === 'worktrees' && <WorktreesSection project={p} focusId={focusWorktree} />}
-        {tab === 'sandboxes' && <SandboxesTab project={p} />}
+        {tab === 'sandboxes' && <SandboxesTab project={p} sub={sub} />}
         {tab === 'commands' && <CommandsSection project={p} />}
         {tab === 'audit' && <AuditLog project={p} />}
         {tab === 'settings' && <ProjectSettings project={p} sub={sub} />}

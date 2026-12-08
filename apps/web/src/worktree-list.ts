@@ -12,11 +12,13 @@ export interface ListFilter {
   sandbox: SandboxFilter[];
   /** Optional: filters stored before isolated mode have none. */
   modes?: WorkspaceMode[];
+  /** Optional: only worktrees of these sandboxes (by id). */
+  sandboxIds?: string[];
 }
 
 export const EMPTY_FILTER: ListFilter = { query: '', states: [], sandbox: [], modes: [] };
 
-export const isFiltering = (f: ListFilter) => f.query.trim() !== '' || f.states.length > 0 || f.sandbox.length > 0 || (f.modes?.length ?? 0) > 0;
+export const isFiltering = (f: ListFilter) => f.query.trim() !== '' || f.states.length > 0 || f.sandbox.length > 0 || (f.modes?.length ?? 0) > 0 || (f.sandboxIds?.length ?? 0) > 0;
 
 /** What the list knows about a worktree besides the worktree itself. */
 export interface WorktreeFacts {
@@ -61,6 +63,7 @@ export function filterWorktrees(list: WorktreeView[], filter: ListFilter, facts:
     if (filter.query.trim() && !matchesWorktree(w, filter.query)) return false;
     if (filter.states.length && !filter.states.includes(stateGroup(w.state))) return false;
     if (filter.modes?.length && !filter.modes.includes(w.mode)) return false;
+    if (filter.sandboxIds?.length && !(w.sandbox && filter.sandboxIds.includes(w.sandbox.id))) return false;
     if (filter.sandbox.length) {
       const running = facts(w).running;
       if (!filter.sandbox.includes(running ? 'running' : 'stopped')) return false;
@@ -81,6 +84,49 @@ export function sortWorktrees(list: WorktreeView[], mode: SortMode, facts: (w: W
     if (mode === 'state') return stateRank[stateGroup(a.state)] - stateRank[stateGroup(b.state)] || byName(a, b);
     return lastActive(b, facts(b)).localeCompare(lastActive(a, facts(a))) || byName(a, b);
   });
+}
+
+/** Sandboxes that hold more than one worktree of the project, with their names. */
+export function sharedSandboxes(all: WorktreeView[]): { id: string; name: string; count: number }[] {
+  const by = new Map<string, { id: string; name: string; count: number }>();
+  for (const w of all) {
+    if (!w.sandbox) continue;
+    const e = by.get(w.sandbox.id) ?? { id: w.sandbox.id, name: w.sandbox.ref.name, count: 0 };
+    e.count++;
+    by.set(w.sandbox.id, e);
+  }
+  return [...by.values()].filter((e) => e.count > 1);
+}
+
+export interface WorktreeGroup {
+  /** The shared sandbox the items live in; null for worktrees that have one to themselves. */
+  sandbox: { id: string; name: string } | null;
+  items: WorktreeView[];
+}
+
+/**
+ * Worktrees of a shared sandbox sit together under it, at the place of the first
+ * of them; the others keep the list's order. `all` says which sandboxes are shared.
+ */
+export function groupBySandbox(shown: WorktreeView[], all: WorktreeView[]): WorktreeGroup[] {
+  const shared = new Map(sharedSandboxes(all).map((s) => [s.id, s]));
+  const groups: WorktreeGroup[] = [];
+  const open = new Map<string, WorktreeGroup>();
+  for (const w of shown) {
+    const s = w.sandbox ? shared.get(w.sandbox.id) : undefined;
+    if (!s) {
+      groups.push({ sandbox: null, items: [w] });
+      continue;
+    }
+    let g = open.get(s.id);
+    if (!g) {
+      g = { sandbox: { id: s.id, name: s.name }, items: [] };
+      open.set(s.id, g);
+      groups.push(g);
+    }
+    g.items.push(w);
+  }
+  return groups;
 }
 
 /** Folded by default once there are more than FOLD_THRESHOLD branch worktrees. */
@@ -126,12 +172,14 @@ export interface JumpTarget {
   projectId: string;
   projectName: string;
   worktreeId: string | null;
+  /** Set for a sandbox (then `worktreeId` is null and `label` is the machine's name). */
+  sandboxId?: string;
   label: string;
   /** null: an isolated worktree, which has no folder on the host. */
   hostPath: string | null;
 }
 
-export function jumpTargets(projects: ProjectView[]): JumpTarget[] {
+export function jumpTargets(projects: ProjectView[], sandboxes: { projectId: string; id: string; name: string }[] = []): JumpTarget[] {
   const out: JumpTarget[] = [];
   for (const p of projects) {
     out.push({ projectId: p.id, projectName: p.name, worktreeId: null, label: p.name, hostPath: p.hostPath });
@@ -139,6 +187,10 @@ export function jumpTargets(projects: ProjectView[]): JumpTarget[] {
       if (w.isDefault) continue;
       out.push({ projectId: p.id, projectName: p.name, worktreeId: w.id, label: w.branch ?? '', hostPath: w.hostPath });
     }
+  }
+  for (const s of sandboxes) {
+    const p = projects.find((x) => x.id === s.projectId);
+    if (p) out.push({ projectId: p.id, projectName: p.name, worktreeId: null, sandboxId: s.id, label: s.name, hostPath: null });
   }
   return out;
 }

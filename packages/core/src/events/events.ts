@@ -23,6 +23,7 @@ export type DomainEvent =
       sandboxId: string;
       change: 'creating' | 'ready' | 'failed' | 'started' | 'stopped' | 'removed' | 'updated';
     }
+  | { type: 'WorktreeJoinedSandbox'; at: string; projectId: string; worktreeId: string; sandboxId: string }
   | { type: 'SandboxStopped'; at: string; projectId: string; worktreeId: string; sandboxId: string }
   | { type: 'SandboxGitChanged'; at: string; projectId: string; worktreeId: string }
   | {
